@@ -504,6 +504,13 @@ EOS
   #     docker exec CONTAINER cat /tmp/homolog-proxy.log
   #   Vale nos dois modos (normal e --local). Sem a variável, nada muda.
   # ---------------------------------------------------------------------------
+  # Ligada por padrão: sem CLAUDE_BOX_HOMOLOG_URL, usa a linha HOMOLOG_URL= do .env
+  # do projeto (ou de CLAUDE_BOX_HOMOLOG_ENV). Sem essa linha, nada muda.
+  local henv="${CLAUDE_BOX_HOMOLOG_ENV:-$PWD/.env}"
+  local CLAUDE_BOX_HOMOLOG_URL="${CLAUDE_BOX_HOMOLOG_URL:-}"   # cópia local: não vaza para o shell
+  if [ -z "${CLAUDE_BOX_HOMOLOG_URL:-}" ] && [ -f "$henv" ]; then
+    CLAUDE_BOX_HOMOLOG_URL=$(sed -n 's/^HOMOLOG_URL=//p' "$henv" | head -1 | tr -d '\r"'"'"'')
+  fi
   if [ -n "${CLAUDE_BOX_HOMOLOG_URL:-}" ]; then
     local hdir hport="${CLAUDE_BOX_HOMOLOG_PORT:-8088}" hpath
     hdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -520,7 +527,6 @@ EOS
     # CLAUDE_BOX_HOMOLOG_ENV). Elas vão só para o proxy (por stdin) e são apagadas do
     # ambiente antes do ai-jail: o agente não as recebe. Mascare o .env no .ai-jail
     # e mantenha-o no .gitignore. HOMOLOG_FORCE=1 derruba outra sessão do usuário.
-    local henv="${CLAUDE_BOX_HOMOLOG_ENV:-$PWD/.env}"
     local -x HOMOLOG_USER="" HOMOLOG_PASS="" HOMOLOG_FORCE="${HOMOLOG_FORCE:-}"
     if [ -f "$henv" ]; then
       HOMOLOG_USER=$(sed -n 's/^HOMOLOG_USER=//p' "$henv" | head -1 | tr -d '\r')
@@ -541,13 +547,18 @@ EOS
     pre=( sh -c '
       up=$1; port=$2; shift 2
       printf "%s\n%s\n" "${HOMOLOG_USER:-}" "${HOMOLOG_PASS:-}" | env -u HOMOLOG_USER -u HOMOLOG_PASS python3 -I /opt/claude-box/homolog-proxy.py "$up" "$port" >/tmp/homolog-proxy.log 2>&1 &
+      pp=$!
       i=0
       until curl -s -o /dev/null --noproxy "*" "http://127.0.0.1:$port/"; do
         i=$((i+1)); [ "$i" -gt 20 ] && { echo "claude-box: o proxy da homologação não subiu:" >&2; cat /tmp/homolog-proxy.log >&2; exit 1; }
         sleep 0.5
       done
       unset HOMOLOG_USER HOMOLOG_PASS HOMOLOG_FORCE
-      exec "$@"' claude-box-homolog "$CLAUDE_BOX_HOMOLOG_URL" "$hport" ${pre[@]+"${pre[@]}"} )
+      # Sem exec: ao sair do Claude, o proxy recebe TERM, faz o logout no sistema
+      # (para a próxima abertura não tomar 409) e só então o container termina.
+      trap "exit 143" TERM HUP
+      trap "kill -TERM $pp 2>/dev/null; wait $pp 2>/dev/null; grep -a \"logout\" /tmp/homolog-proxy.log >&2" EXIT
+      "$@"' claude-box-homolog "$CLAUDE_BOX_HOMOLOG_URL" "$hport" ${pre[@]+"${pre[@]}"} )
   fi
 
   if [ "$use_local" = 1 ]; then

@@ -28,8 +28,15 @@
 #     - se o sistema pedir para derrubar outra sessão (disconnectSession), o
 #       proxy NÃO força: responde 409. Para forçar, HOMOLOG_FORCE=1.
 #     - o agente não pode chamar login.csp diretamente (403).
+#
+#   LOGOUT AO SAIR: com login automático, ao receber SIGTERM/SIGINT (o 03 envia
+#   quando o Claude fecha) o proxy encerra a sessão no sistema, para a próxima
+#   abertura não tomar 409. O "Sair" do sistema é um hyperevent do Caché:
+#   POST <prefixo>-origem /%25CSP.Broker.cls com o token tirado da página.
+#   O proxy lê a página inicial logada, acha o token do evento de sair/logout
+#   (a função logout() da página) e faz esse POST (resultado no log). Se não achar, só registra no log.
 #   Só biblioteca padrão do Python.
-import http.client, http.server, os, posixpath, sys, threading, time
+import http.client, http.server, os, posixpath, re, signal, sys, threading, time
 from urllib.parse import urlsplit, unquote, urlencode
 
 HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate",
@@ -129,6 +136,37 @@ def main():
         log(f"login: falhou (HTTP {st}, {len(data)} bytes)")
         return False, 401, "claude-box homolog: o login automático falhou (usuário/senha do .env?)."
 
+    def do_logout():
+        """Encerra a sessão no sistema (hyperevent do Caché). Chamar com lock."""
+        if not (auth and state["logged"]): return
+        try:
+            _, _, _, data = upstream("GET", prefix + "/")
+            page = data.decode("utf-8", "replace")
+            # o token vem de "function logout(){cspHttpServerMethod('TOKEN');}" (o "Sair")
+            m = re.search(r"""function\s+(?:logout|logoff|sair)\s*\([^)]*\)\s*\{\s*cspHttpServerMethod\(\s*['"]([^'"]+)['"]""",
+                          page, re.I)
+            tok = m.group(1) if m else None
+            if not tok:
+                log("logout: não achei o token do evento de sair na página; sessão pode ficar ativa"); return
+            chd = re.search(r"""CSPCHD['"]?\s*[:=]\s*['"]([^'"]+)['"]""", page)
+            form = {"WARGC": "0", "WEVENT": tok, "WLRC": "0", "CSPSHARE": "1"}
+            if chd: form["CSPCHD"] = chd.group(1)
+            st, _, _, out = upstream("POST", "/" + prefix.strip("/") + "/%25CSP.Broker.cls",
+                                     urlencode(form).encode(),
+                                     {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
+            state["logged"] = False
+            log(f"logout: HTTP {st}, {len(out)} bytes")
+        except Exception as e:
+            log(f"logout: falhou: {e}")
+
+    def on_exit(signum, frame):
+        if lock.acquire(timeout=10):
+            try: do_logout()
+            finally: lock.release()
+        else:
+            log("logout: requisição em andamento; abandonei")
+        os._exit(0)
+
     def needs_login(ctype, data):
         return auth and ctype.startswith("text/html") and b'id="formLogin"' in data
 
@@ -196,6 +234,7 @@ def main():
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
     srv.daemon_threads = True
+    signal.signal(signal.SIGTERM, on_exit); signal.signal(signal.SIGINT, on_exit)
     log(f"homolog-proxy: {me_origin}{prefix}/ -> {up_origin}{prefix}/"
         + (" (login automático ativo)" if auth else " (sem login automático)"))
     srv.serve_forever()

@@ -79,10 +79,11 @@ Na primeira vez com cada modelo o `ollama pull` roda sozinho. Os modelos ficam n
 
 ## Acesso a uma homologação (só um caminho)
 
-Opcional. `CLAUDE_BOX_HOMOLOG_URL=http://192.168.0.12/desenv/ claude-box` (vale também com `--local`) sobe o `08-homolog-proxy.py` no container, fora do jail, em `127.0.0.1:8088`. Ele repassa **só** o caminho da URL (`/desenv` e abaixo) e recusa o resto com 403, inclusive `../` e variações codificadas. O jail recebe apenas `--forward-port 8088` e não ganha acesso à rede local; o agente usa `$HOMOLOG_URL` (`http://127.0.0.1:8088/desenv/`).
+Ligada por padrão quando o `.env` do projeto tem `HOMOLOG_URL=http://192.168.0.12/desenv/` (sem essa linha, nada muda). Também dá para passar `CLAUDE_BOX_HOMOLOG_URL=http://192.168.0.12/desenv/ claude-box` (vale também com `--local`) sobe o `08-homolog-proxy.py` no container, fora do jail, em `127.0.0.1:8088`. Ele repassa **só** o caminho da URL (`/desenv` e abaixo) e recusa o resto com 403, inclusive `../` e variações codificadas. O jail recebe apenas `--forward-port 8088` e não ganha acesso à rede local; o agente usa `$HOMOLOG_URL` (`http://127.0.0.1:8088/desenv/`).
 
 - Porta: `CLAUDE_BOX_HOMOLOG_PORT` (padrão 8088). Log: `docker exec CONTAINER cat /tmp/homolog-proxy.log`.
 - Atalho sugerido no `~/.bashrc`: `alias claude-box-homolog='CLAUDE_BOX_HOMOLOG_URL=http://192.168.0.12/desenv/ claude-box'`.
 - Login automático: `HOMOLOG_USER` e `HOMOLOG_PASS` no `.env` do projeto (ou no arquivo de `CLAUDE_BOX_HOMOLOG_ENV`). O `claude-box` lê só essas duas chaves e as entrega ao proxy por stdin; o proxy faz o login em `login.csp`, guarda a sessão fora do jail e refaz o login quando ela expira. O agente não recebe a senha nem o cookie, e `login.csp` fica bloqueado para ele. O `.env` deve estar no `.gitignore` e no `mask` do `.ai-jail`.
+- Logout: ao fechar o Claude, o proxy recebe SIGTERM e encerra a sessão no sistema (hyperevent do Caché em `%25CSP.Broker.cls`), evitando o 409 na próxima abertura. Confira em `/tmp/homolog-proxy.log` (`logout: ...`). `kill -9`/queda do Docker não fazem logout.
 - Sessão em outro lugar: o proxy não derruba (responde 409); para forçar, `HOMOLOG_FORCE=1`.
 - Limitações: tudo o que o agente fizer fica no nome do usuário do `.env`; links absolutos gerados por JavaScript no navegador podem escapar da reescrita e serão bloqueados pelo jail.
