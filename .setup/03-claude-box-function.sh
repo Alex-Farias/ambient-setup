@@ -407,7 +407,11 @@ claude-box() {
   #   a variável em palavras (cada flag vira um argumento).
   #   Exemplo: CLAUDE_BOX_JAIL_FLAGS="--allow-host exemplo.com --allow-host b.com"
   # ---------------------------------------------------------------------------
-  local -a extra_jail=( ${CLAUDE_BOX_JAIL_FLAGS:-} )
+  #   read -r -a separa por espaços SEM expandir glob: "--mask .env.*" chega
+  #   literal ao ai-jail (com ( ${VAR} ) o shell trocaria .env.* pelos arquivos
+  #   da pasta, ex.: .env.local .env.example).
+  local -a extra_jail=()
+  read -r -a extra_jail <<<"${CLAUDE_BOX_JAIL_FLAGS:-}"
 
   # ---------------------------------------------------------------------------
   # MODO --local: Ollama na GPU como backend (só entra se use_local=1).
@@ -490,10 +494,66 @@ EOS
   #   Ao sair do Claude, o ai-memory mostra "r) run claude again / q) quit
   #   (default)": Enter ou q encerra; r reinicia o Claude no mesmo jail.
   # ---------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # HOMOLOGAÇÃO (opcional): CLAUDE_BOX_HOMOLOG_URL=http://HOST/caminho/ claude-box
+  #   Sobe o 08-homolog-proxy.py no container, FORA do jail, em 127.0.0.1:PORTA.
+  #   Ele só repassa o caminho da URL (ex.: /desenv/...) e recusa o resto (403).
+  #   O jail recebe só --forward-port PORTA: não ganha acesso à rede local.
+  #   O agente usa $HOMOLOG_URL (ex.: http://127.0.0.1:8088/desenv/).
+  #   CLAUDE_BOX_HOMOLOG_PORT ... porta local (padrão 8088). Log das requisições:
+  #     docker exec CONTAINER cat /tmp/homolog-proxy.log
+  #   Vale nos dois modos (normal e --local). Sem a variável, nada muda.
+  # ---------------------------------------------------------------------------
+  if [ -n "${CLAUDE_BOX_HOMOLOG_URL:-}" ]; then
+    local hdir hport="${CLAUDE_BOX_HOMOLOG_PORT:-8088}" hpath
+    hdir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ ! -f "$hdir/08-homolog-proxy.py" ]; then
+      echo "claude-box: não achei 08-homolog-proxy.py ao lado do 03 ($hdir)." >&2; return 1
+    fi
+    case "$CLAUDE_BOX_HOMOLOG_URL" in
+      http://*/?*|https://*/?*) ;;
+      *) echo "claude-box: CLAUDE_BOX_HOMOLOG_URL precisa ser http(s)://HOST/caminho/ (não a raiz)." >&2; return 1 ;;
+    esac
+    case "$hport" in ''|*[!0-9]*) echo "claude-box: CLAUDE_BOX_HOMOLOG_PORT inválida." >&2; return 1 ;; esac
+    hpath="/${CLAUDE_BOX_HOMOLOG_URL#*://*/}"; hpath="${hpath%%\?*}"; hpath="/${hpath#/}"; hpath="${hpath%/}/"
+    # Login automático: lê SÓ HOMOLOG_USER e HOMOLOG_PASS do .env do projeto (ou de
+    # CLAUDE_BOX_HOMOLOG_ENV). Elas vão só para o proxy (por stdin) e são apagadas do
+    # ambiente antes do ai-jail: o agente não as recebe. Mascare o .env no .ai-jail
+    # e mantenha-o no .gitignore. HOMOLOG_FORCE=1 derruba outra sessão do usuário.
+    local henv="${CLAUDE_BOX_HOMOLOG_ENV:-$PWD/.env}"
+    local -x HOMOLOG_USER="" HOMOLOG_PASS="" HOMOLOG_FORCE="${HOMOLOG_FORCE:-}"
+    if [ -f "$henv" ]; then
+      HOMOLOG_USER=$(sed -n 's/^HOMOLOG_USER=//p' "$henv" | head -1 | tr -d '\r')
+      HOMOLOG_PASS=$(sed -n 's/^HOMOLOG_PASS=//p' "$henv" | head -1 | tr -d '\r')
+    fi
+    if [ -n "$HOMOLOG_USER" ] && [ -n "$HOMOLOG_PASS" ]; then
+      run_flags+=( -e HOMOLOG_USER -e HOMOLOG_PASS -e HOMOLOG_FORCE )
+      echo "claude-box: homologação com login automático (credencial lida de $henv)." >&2
+    else
+      echo "claude-box: homologação SEM login automático (HOMOLOG_USER/HOMOLOG_PASS não encontrados em $henv)." >&2
+    fi
+    run_flags+=(
+      -v "$hdir/08-homolog-proxy.py":/opt/claude-box/homolog-proxy.py:ro
+      -e HOMOLOG_URL="http://127.0.0.1:${hport}${hpath}"
+    )
+    jail_flags+=( --forward-port "$hport" --env HOMOLOG_URL )
+    # Prefixo encadeável (termina em exec "$@"): roda antes do Ollama/ai-jail.
+    pre=( sh -c '
+      up=$1; port=$2; shift 2
+      printf "%s\n%s\n" "${HOMOLOG_USER:-}" "${HOMOLOG_PASS:-}" | env -u HOMOLOG_USER -u HOMOLOG_PASS python3 -I /opt/claude-box/homolog-proxy.py "$up" "$port" >/tmp/homolog-proxy.log 2>&1 &
+      i=0
+      until curl -s -o /dev/null --noproxy "*" "http://127.0.0.1:$port/"; do
+        i=$((i+1)); [ "$i" -gt 20 ] && { echo "claude-box: o proxy da homologação não subiu:" >&2; cat /tmp/homolog-proxy.log >&2; exit 1; }
+        sleep 0.5
+      done
+      unset HOMOLOG_USER HOMOLOG_PASS HOMOLOG_FORCE
+      exec "$@"' claude-box-homolog "$CLAUDE_BOX_HOMOLOG_URL" "$hport" ${pre[@]+"${pre[@]}"} )
+  fi
+
   if [ "$use_local" = 1 ]; then
     docker run "${run_flags[@]}" claude-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" "${extra_jail[@]}" ai-memory run --yolo --project "$local_proj" claude --model "$model" "$@"
   else
-    docker run "${run_flags[@]}" claude-box ai-jail "${jail_flags[@]}" "${extra_jail[@]}" ai-memory run --yolo claude "$@"
+    docker run "${run_flags[@]}" claude-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" "${extra_jail[@]}" ai-memory run --yolo claude "$@"
   fi
 }
 

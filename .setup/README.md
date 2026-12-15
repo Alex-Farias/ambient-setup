@@ -76,3 +76,13 @@ Na primeira vez com cada modelo o `ollama pull` roda sozinho. Os modelos ficam n
 - Qualidade de um modelo de 8B é bem inferior à do Claude da nuvem; use para tarefas simples.
 - As sessões locais ficam em `~/.claude-local` e não entram no `claude-box --collect` (que lê o `~/.claude`).
 - Não dá para trocar para o Opus dentro do `--local` (`/model`): todas as chamadas vão ao Ollama. Para usar o Claude da nuvem, saia e rode `claude-box`.
+
+## Acesso a uma homologação (só um caminho)
+
+Opcional. `CLAUDE_BOX_HOMOLOG_URL=http://192.168.0.12/desenv/ claude-box` (vale também com `--local`) sobe o `08-homolog-proxy.py` no container, fora do jail, em `127.0.0.1:8088`. Ele repassa **só** o caminho da URL (`/desenv` e abaixo) e recusa o resto com 403, inclusive `../` e variações codificadas. O jail recebe apenas `--forward-port 8088` e não ganha acesso à rede local; o agente usa `$HOMOLOG_URL` (`http://127.0.0.1:8088/desenv/`).
+
+- Porta: `CLAUDE_BOX_HOMOLOG_PORT` (padrão 8088). Log: `docker exec CONTAINER cat /tmp/homolog-proxy.log`.
+- Atalho sugerido no `~/.bashrc`: `alias claude-box-homolog='CLAUDE_BOX_HOMOLOG_URL=http://192.168.0.12/desenv/ claude-box'`.
+- Login automático: `HOMOLOG_USER` e `HOMOLOG_PASS` no `.env` do projeto (ou no arquivo de `CLAUDE_BOX_HOMOLOG_ENV`). O `claude-box` lê só essas duas chaves e as entrega ao proxy por stdin; o proxy faz o login em `login.csp`, guarda a sessão fora do jail e refaz o login quando ela expira. O agente não recebe a senha nem o cookie, e `login.csp` fica bloqueado para ele. O `.env` deve estar no `.gitignore` e no `mask` do `.ai-jail`.
+- Sessão em outro lugar: o proxy não derruba (responde 409); para forçar, `HOMOLOG_FORCE=1`.
+- Limitações: tudo o que o agente fizer fica no nome do usuário do `.env`; links absolutos gerados por JavaScript no navegador podem escapar da reescrita e serão bloqueados pelo jail.
