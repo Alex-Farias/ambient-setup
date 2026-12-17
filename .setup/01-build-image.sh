@@ -96,42 +96,20 @@ FROM ubuntu:26.04
 # -----------------------------------------------------------------------------
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bubblewrap ca-certificates curl git ripgrep jq less procps openssl \
-    make postgresql python3 zstd \
-    && rm -rf /var/lib/apt/lists/* \
-    && for b in initdb pg_ctl postgres psql pg_isready createdb; do \
-         ln -sf /usr/lib/postgresql/*/bin/$b /usr/local/bin/$b; done
+    make python3 zstd unzip xz-utils \
+    && rm -rf /var/lib/apt/lists/*
 
 # -----------------------------------------------------------------------------
-# Ferramentas de dev para os projetos (a imagem é o "host" do jail: o que não
-# estiver aqui não existe lá dentro).
-#   make .......... roda o Makefile do projeto (make test, make db-up...).
-#   postgresql .... servidor + cliente PostgreSQL (versão do Ubuntu da imagem).
-#                   Ninguém sobe banco aqui: o PROJETO decide (ex.: make db-up
-#                   inicia o servidor em 127.0.0.1 DENTRO do jail).
-#   ln -sf ... .... os binários do servidor ficam em /usr/lib/postgresql/<versão>/bin,
-#                   fora do PATH fixo do jail; os atalhos em /usr/local/bin
-#                   resolvem isso. O "*" acha a versão instalada.
-#   Go ............ versão estável mais recente como base. A versão de cada
-#                   projeto vem do go.mod (toolchain); com GOTOOLCHAIN=auto o Go
-#                   baixa a versão pedida pelo proxy.golang.org (liberado no jail).
-#                   Para fixar a base: troque a linha do GOV por  GOV=go1.25.4
-#   cgo / go test -race: acrescente "gcc libc6-dev" ao apt-get acima.
+# A base é MÍNIMA. As ferramentas de cada projeto (Go, Node, PostgreSQL...) vêm
+# das flags do ai-box (ex.: ai-box --go --postgres), gravadas no .ai-box.toml, e
+# viram uma imagem própria em cima desta (ai-box-tools:<combinação>). Catálogo:
+# .setup/tools/ (um arquivo por ferramenta) ou "ai-box --tools".
+#   make .......... comum a quase todo projeto (make test, make db-up...).
+#   python3 ....... fica sempre: o proxy da homologação (08) roda com ele.
+#                   venv/pip/uv vêm com --python.
+#   zstd .......... o instalador do Ollama (--local) baixa um .tar.zst.
+#   unzip, xz-utils  instaladores de ferramentas (Bun, Deno, Zig...).
 # -----------------------------------------------------------------------------
-RUN GOV=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1) \
-    && curl -fsSL "https://go.dev/dl/${GOV}.linux-amd64.tar.gz" | tar xz -C /usr/local \
-    && ln -s /usr/local/go/bin/go /usr/local/bin/go \
-    && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
-    && go version
-
-# Python: python3 (apt) é a base; o uv cria o .venv de cada projeto e instala os
-# pacotes travados no uv.lock pelo PyPI (liberado no jail).
-#   UV_INSTALL_DIR=/usr/local/bin ... binário no PATH fixo do jail
-#   UV_NO_MODIFY_PATH=1 ............. não mexe no .bashrc do root
-#   /etc/uv/uv.toml ................. config em arquivo (o jail limpa o env);
-#                                     link-mode=copy evita aviso de hardlink
-RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh \
-    && mkdir -p /etc/uv && printf 'link-mode = "copy"\n' > /etc/uv/uv.toml \
-    && uv --version && python3 --version
 
 # -----------------------------------------------------------------------------
 # RUN #2: instalar o ai-jail pelo método oficial "binário das GitHub Releases".

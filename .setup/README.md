@@ -25,6 +25,8 @@ Requisitos: WSL2 + Docker Desktop (integração WSL ativa) + `openssl`.
 | `06-collect-telemetry.sh` | coleta a telemetria (Claude Code + ai-memory) dos repos com `.ai-memory.toml` |
 | `07-extract-telemetry.py` | extrai um CSV da telemetria, sem o texto das conversas (roda no WSL) |
 | `08-homolog-proxy.py` | proxy da homologação (só um caminho, login e logout automáticos) |
+| `09-test-tools.sh` | constrói e testa as ferramentas do catálogo (todas ou as indicadas) |
+| `tools/` | catálogo de ferramentas: um script por ferramenta (`NN-nome.sh`) |
 | `ai-box.toml.example` | modelo do `.ai-box.toml` do projeto (sites liberados e máscaras) |
 | `08-homolog-run.sh` | sobe o proxy, tira a credencial do ambiente e roda o Claude por cima |
 
@@ -43,14 +45,36 @@ O projeto se chamava **claude-box**. Depois de atualizar o repo, rode `./setup.s
 
 ```bash
 cd ~/projects/meu-projeto
-ai-box init            # cria .ai-memory.toml (memória isolada por projeto)
-ai-box                 # inicia jail + memory + claude --yolo
+ai-box init --go --postgres   # cria .ai-memory.toml e grava as ferramentas do projeto
+ai-box                 # inicia jail + memory + claude --yolo, com as ferramentas do projeto
+ai-box --tools         # lista as ferramentas disponíveis
+ai-box --ps            # lista os ai-box abertos e a pasta de cada um
 ai-box --config        # reajusta as permissões do jail deste projeto (não mexe no .ai-box.toml)
 ai-box --show-config   # mostra a aprovação salva e as listas do .ai-box.toml
 ai-box --mcp-setup     # registra o MCP do ai-memory (uma vez por máquina)
 ```
 
+Um container por projeto: cada projeto abre num container de nome fixo (`ai-box-<pasta>-<hash>`). Se já houver um aberto (ex.: a janela do terminal foi fechada com o Claude aberto, e o container ficou vivo), o `ai-box` pergunta: **[e]** entrar nele (`docker attach`; sair sem fechar: Ctrl-P Ctrl-Q), **[p]** parar e abrir um novo, ou **[c]** cancelar. Antes, um segundo `ai-box` no mesmo projeto travava esperando a memória ("the workstream is held by ...").
+
 Dois projetos ao mesmo tempo: `AI_BOX_MEM=1500m AI_BOX_CPUS=3 ai-box` em cada terminal.
+
+## Ferramentas do projeto (`ai-box --go --postgres`)
+
+A imagem base é mínima (git, curl, make, python3, ripgrep, jq). Cada projeto declara o que usa:
+
+```bash
+ai-box --go --postgres   # grava tools = ["go", "postgres"] no .ai-box.toml e abre
+ai-box                   # próximas vezes: lê o .ai-box.toml e abre com o ambiente pronto
+ai-box --node --redis    # troca a escolha (substitui a anterior)
+ai-box --no-tools        # só a base
+```
+
+- Catálogo (`ai-box --tools`): C/C++, Python (venv, pip, uv), Node.js (npm, pnpm, yarn, TypeScript), Bun, Deno, Go, Rust, Java (Maven, Gradle), Kotlin, .NET, PHP (Composer), Ruby, Elixir/Erlang, Zig, Lua, Perl, R, Dart, PostgreSQL, MySQL, MariaDB, SQLite, Redis e Terraform. Os nomes alternativos também valem (`--typescript`, `--pg`, `--csharp`...). As dependências entram sozinhas (`--kotlin` traz o Java; `--rust` traz o C).
+- Cada combinação vira uma imagem `ai-box-tools:<nomes>`, construída **na primeira vez** (demora alguns minutos) e reaproveitada depois, inclusive por outros projetos com a mesma combinação. Só é refeita quando a base ou o script de uma ferramenta muda. Para forçar: `AI_BOX_REBUILD_TOOLS=1 ai-box`.
+- Ferramentas que precisam de sites fora da lista padrão do ai-jail (ex.: Rust → `static.rust-lang.org`, Ruby → `rubygems.org`) os trazem junto; eles entram na mesma confirmação do `allow_sites`.
+- Nova ferramenta: um arquivo em `.setup/tools/NN-nome.sh` (veja um existente; o cabeçalho traz desc, aliases, needs, conflicts, hosts e check). Testar: `./09-test-tools.sh nome` (sem nome, testa todas).
+- Fora por enquanto: Flutter, Swift, Haskell, Scala e MongoDB (pesados ou sem pacote para o Ubuntu 26.04).
+- **Projetos que já existiam:** o `./setup.sh` grava neles, uma vez, `tools = ["go", "postgres", "python"]` (o que a imagem antiga tinha), para nada mudar. Ele os encontra pelas aprovações do ai-jail e pelos `.ai-memory.toml` em `~/projects`. Projetos novos começam só com a base.
 
 ## Sites liberados e máscaras (`.ai-box.toml`)
 

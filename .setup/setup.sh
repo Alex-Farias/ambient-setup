@@ -96,6 +96,46 @@ if [ ! -f "$HOME/.ai-box-token" ] && [ -f "$HOME/.claude-box-token" ]; then
   cp -p "$HOME/.claude-box-token" "$HOME/.ai-box-token" && echo "token copiado: ~/.claude-box-token → ~/.ai-box-token"
 fi
 
+# --- migração das ferramentas (automática, roda uma vez) -----------------------
+#   A imagem base ficou mínima: Go, PostgreSQL e Python (venv/pip/uv) agora vêm
+#   das flags (tools no .ai-box.toml). Para os projetos que JÁ existiam nada
+#   mudar, cada um recebe tools = ["go", "postgres", "python"] (o que a imagem
+#   antiga tinha). Projetos novos, depois desta migração, começam só com a base.
+#   Quais são os projetos existentes:
+#     1) os que já foram abertos no jail: canonical_path das aprovações do
+#        ai-jail no volume ai-box-home;
+#     2) os que têm .ai-memory.toml em ~/projects (até 4 níveis; AI_BOX_PROJECTS_ROOT).
+#   Projeto que já tem "tools" no .ai-box.toml não é tocado. A marca de "feito"
+#   fica em ~/.config/ai-box/tools-migrated (apague-a para rodar de novo).
+TMARK="${XDG_CONFIG_HOME:-$HOME/.config}/ai-box/tools-migrated"
+if [ ! -f "$TMARK" ]; then
+  say "Ferramentas: projetos existentes recebem o padrão antigo (go, postgres, python)"
+  mig_img=""
+  for i in ai-box claude-box; do docker image inspect "$i" >/dev/null 2>&1 && { mig_img=$i; break; }; done
+  {
+    if [ -n "$mig_img" ] && docker volume inspect ai-box-home >/dev/null 2>&1; then
+      docker run --rm --user 1000:1000 -v ai-box-home:/home/dev:ro "$mig_img" \
+        sh -c 'cat /home/dev/.config/ai-jail/projects/*.toml 2>/dev/null' \
+        | sed -n 's/^canonical_path = "\(.*\)"$/\1/p'
+    fi
+    find "${AI_BOX_PROJECTS_ROOT:-$HOME/projects}" -maxdepth 4 -name .ai-memory.toml \
+      -not -path '*/node_modules/*' 2>/dev/null | xargs -r -n1 dirname
+  } | sort -u > "${TMPDIR:-/tmp}/ai-box-mig.$$"
+  n=0
+  while IFS= read -r d; do
+    [ -d "$d" ] || continue
+    f="$d/.ai-box.toml"
+    if grep -qs '^[[:space:]]*tools[[:space:]]*=' "$f"; then echo "  já tem tools: $d"; continue; fi
+    { [ -s "$f" ] && echo
+      echo "# ferramentas (padrão dos projetos anteriores ao ai-box com tools; troque com: ai-box --go ...)"
+      echo 'tools = ["go", "postgres", "python"]'
+    } >> "$f" && { echo "  $d"; n=$((n+1)); }
+  done < "${TMPDIR:-/tmp}/ai-box-mig.$$"
+  rm -f "${TMPDIR:-/tmp}/ai-box-mig.$$"
+  mkdir -p "$(dirname "$TMARK")" && date > "$TMARK"
+  echo "$n projeto(s) atualizado(s). Lembre de versionar o .ai-box.toml de cada um."
+fi
+
 # --- passo 1 -------------------------------------------------------------------
 if has_step 1; then
   say "Passo 1/4 — construindo a imagem ai-box (a 1ª vez demora; baixa ai-jail, ai-memory e Claude)"

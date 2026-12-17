@@ -50,6 +50,11 @@
 #       o código no terminal. O login fica no volume ai-box-home e vale para
 #       todos os projetos.
 #
+#   ai-box --ps
+#       Lista os containers do ai-box abertos e a pasta de cada um. Cada
+#       projeto abre num container de nome fixo; se já houver um aberto, o
+#       ai-box pergunta se entra nele, para ele ou cancela.
+#
 #   ai-box --status
 #       Mostra se o Claude está logado (claude auth status), sem abrir o jail.
 #
@@ -219,6 +224,12 @@ _ai_box_policy_show() {
   ' _ "$_AI_BOX_POLICY_PICK" "$(basename "$PWD")" "$PWD"
   echo "# .ai-box.toml (listas do projeto)"
   if [ -f .ai-box.toml ]; then
+    local tl; tl=$(_ai_box_tools_current) || return $?
+    if grep -qs '^[[:space:]]*tools[[:space:]]*=' .ai-box.toml; then
+      if [ -n "$tl" ]; then echo "ferramentas: ${tl//$'\n'/, }"; else echo "ferramentas: nenhuma (só a base)"; fi
+    else
+      echo "ferramentas: não declaradas (só a base)"
+    fi
     _ai_box_lists_text || return $?
     if [ -f "$(_ai_box_lists_stamp)" ] && [ "$(_ai_box_lists_text)" = "$(cat "$(_ai_box_lists_stamp)")" ]; then
       echo "(confirmadas)"
@@ -269,16 +280,22 @@ _ai_box_list() {
 # _ai_box_lists_text  —  listas validadas, em texto estável (uma linha por item).
 #   Sai com erro se algum valor for inválido (nada é aplicado).
 _ai_box_lists_text() {
-  local v bad=0
+  local v bad=0 tools out=""
+  tools=$(_ai_box_tools_current) || return 1
   while IFS= read -r v; do
-    if [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$ ]]; then echo "allow_sites $v"
+    if [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$ ]]; then out+="allow_sites $v"$'\n'
     else echo "ai-box: .ai-box.toml: site inválido em allow_sites: '$v' (use host ou host:porta)" >&2; bad=1; fi
   done < <(_ai_box_list allow_sites)
+  # sites que as ferramentas precisam (# hosts: do catálogo)
+  if [ -n "$tools" ]; then
+    while IFS= read -r v; do out+="allow_sites $v"$'\n'; done < <(_ai_box_tools_hosts $tools)
+  fi
   while IFS= read -r v; do
-    if [[ "$v" != -* && "$v" != *[[:space:]]* ]]; then echo "mask $v"
+    if [[ "$v" != -* && "$v" != *[[:space:]]* ]]; then out+="mask $v"$'\n'
     else echo "ai-box: .ai-box.toml: valor inválido em mask: '$v' (sem espaços e sem começar com -)" >&2; bad=1; fi
   done < <(_ai_box_list mask)
-  return "$bad"
+  [ "$bad" = 0 ] || return 1
+  printf '%s' "$out" | awk '!seen[$0]++'
 }
 
 # _ai_box_lists_stamp  —  caminho da versão confirmada das listas deste projeto
@@ -286,6 +303,156 @@ _ai_box_lists_stamp() {
   local h; h=$(printf '%s' "$PWD" | sha256sum | cut -c1-32)
   echo "${XDG_CONFIG_HOME:-$HOME/.config}/ai-box/lists/$h"
 }
+
+# -----------------------------------------------------------------------------
+# FERRAMENTAS DO PROJETO (tools no .ai-box.toml, flags --go --postgres ...)
+# -----------------------------------------------------------------------------
+#   ai-box --go --postgres   grava tools = ["go", "postgres"] no .ai-box.toml e abre
+#   ai-box                   lê o tools do .ai-box.toml e abre com o ambiente pronto
+#   ai-box --no-tools        grava tools = [] (só a base)
+#   ai-box --tools           lista o catálogo (não abre nada)
+#
+#   Catálogo: .setup/tools/NN-nome.sh (um arquivo por ferramenta; o NN fixa a
+#   ordem das camadas). Cabeçalho de cada um:
+#     # desc:      descrição            # aliases: outros nomes de flag
+#     # needs:     dependências         # conflicts: não combina com
+#     # hosts:     sites extras liberados no jail (além da lista padrão do
+#     #            ai-jail); entram na CONFIRMAÇÃO das listas, como o allow_sites
+#     # check:     comando que prova que instalou (usado pelo 09-test-tools.sh)
+#   Nova ferramenta = novo arquivo. O _prelude.sh vai antes de cada script.
+#
+#   Imagem: ai-box-tools:<nomes> = base ai-box + uma camada por ferramenta, na
+#   ordem do catálogo (combinações com o mesmo começo reaproveitam o cache).
+#   Construída na primeira vez e de novo só quando a base ou um script muda
+#   (rótulo ai-box.sig). Forçar: AI_BOX_REBUILD_TOOLS=1 ai-box.
+
+_ai_box_tools_dir() { echo "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tools"; }
+
+# _ai_box_tool_meta ARQUIVO CAMPO  —  valor de "# CAMPO:" no cabeçalho
+_ai_box_tool_meta() { sed -n "s/^# $2:[[:space:]]*//p" "$1" | head -1; }
+
+# _ai_box_tool_file NOME  —  arquivo da ferramenta (pelo nome ou alias); erro se não existe
+_ai_box_tool_file() {
+  local f n a
+  for f in "$(_ai_box_tools_dir)"/[0-9]*-*.sh; do
+    [ -e "$f" ] || continue
+    n=$(basename "$f" .sh); n=${n#*-}
+    if [ "$1" = "$n" ]; then echo "$f"; return 0; fi
+    for a in $(_ai_box_tool_meta "$f" aliases); do
+      [ "$1" = "$a" ] && { echo "$f"; return 0; }
+    done
+  done
+  return 1
+}
+
+# _ai_box_tools_expand NOME...  —  nomes canônicos com as dependências, sem
+#   repetir, na ordem do catálogo (um por linha). Erro se algum não existe ou
+#   se dois não combinam.
+_ai_box_tools_expand() {
+  local -a queue=("$@") files=()
+  local t f d seen=" " sorted c
+  while [ ${#queue[@]} -gt 0 ]; do
+    t=${queue[0]}; queue=("${queue[@]:1}")
+    f=$(_ai_box_tool_file "$t") || { echo "ai-box: ferramenta desconhecida: '$t' (veja: ai-box --tools)" >&2; return 1; }
+    case "$seen" in *" $f "*) continue ;; esac
+    seen="$seen$f "; files+=("$f")
+    for d in $(_ai_box_tool_meta "$f" needs); do queue+=("$d"); done
+  done
+  [ ${#files[@]} -gt 0 ] || return 0
+  sorted=$(printf '%s\n' "${files[@]}" | sort)
+  while IFS= read -r f; do
+    for c in $(_ai_box_tool_meta "$f" conflicts); do
+      if printf '%s\n' "$sorted" | grep -q "/[0-9]*-$c\.sh$"; then
+        t=$(basename "$f" .sh); echo "ai-box: '${t#*-}' e '$c' não podem ser usados juntos." >&2; return 1
+      fi
+    done
+  done <<<"$sorted"
+  while IFS= read -r f; do t=$(basename "$f" .sh); echo "${t#*-}"; done <<<"$sorted"
+}
+
+# _ai_box_tools_hosts NOME...  —  sites extras das ferramentas (um por linha)
+_ai_box_tools_hosts() {
+  local t h
+  for t in "$@"; do
+    for h in $(_ai_box_tool_meta "$(_ai_box_tool_file "$t")" hosts); do echo "$h"; done
+  done
+}
+
+# _ai_box_tools_write NOME...  —  grava tools = [...] no .ai-box.toml (troca o que
+#   havia; o resto do arquivo fica como está)
+_ai_box_tools_write() {
+  local line="tools = [" t sep="" tmp
+  for t in "$@"; do line="$line$sep\"$t\""; sep=", "; done
+  line="$line]"
+  if [ -f .ai-box.toml ]; then
+    tmp=$(mktemp)
+    awk '
+      !skip && /^[ \t]*tools[ \t]*=/ { skip = 1 }
+      skip { if ($0 ~ /\]/) skip = 0; next }
+      { print }
+    ' .ai-box.toml > "$tmp" && cat "$tmp" > .ai-box.toml; rm -f "$tmp"
+  fi
+  printf '%s\n' "$line" >> .ai-box.toml
+}
+
+# _ai_box_tools_catalog  —  ai-box --tools
+_ai_box_tools_catalog() {
+  local f n
+  echo "Ferramentas (use como flag: ai-box --go --postgres; outros nomes entre parênteses):"
+  for f in "$(_ai_box_tools_dir)"/[0-9]*-*.sh; do
+    n=$(basename "$f" .sh); n=${n#*-}
+    printf '  --%-10s %s' "$n" "$(_ai_box_tool_meta "$f" desc)"
+    [ -n "$(_ai_box_tool_meta "$f" aliases)" ] && printf ' (%s)' "$(_ai_box_tool_meta "$f" aliases)"
+    echo
+  done
+  echo "  --no-tools   só a base (git, curl, make, python3...)"
+}
+
+# _ai_box_tools_dockerfile SIG NOME...  —  Dockerfile da imagem de ferramentas.
+#   Cada script vai em base64 numa linha RUN (sem depender do BuildKit).
+_ai_box_tools_dockerfile() {
+  local sig=$1; shift
+  local dir t b64; dir=$(_ai_box_tools_dir)
+  echo "FROM ai-box"
+  echo "USER root"
+  for t in "$@"; do
+    b64=$(cat "$dir/_prelude.sh" "$(_ai_box_tool_file "$t")" | base64 -w0)
+    echo "RUN echo $b64 | base64 -d | bash"
+  done
+  echo "USER dev"
+  echo "LABEL ai-box.sig=\"$sig\" ai-box.tools=\"$*\""
+}
+
+# _ai_box_image NOME...  —  imprime a imagem a usar (constrói se precisar).
+#   Sem ferramentas: a base "ai-box".
+_ai_box_image() {
+  [ $# -gt 0 ] || { echo ai-box; return 0; }
+  local base sig tag img cur dir t
+  base=$(docker image inspect -f '{{.Id}}' ai-box 2>/dev/null) \
+    || { echo "ai-box: a imagem ai-box não existe (rode ./setup.sh 1)." >&2; return 1; }
+  dir=$(_ai_box_tools_dir)
+  sig=$( { echo "$base"; cat "$dir/_prelude.sh"; for t in "$@"; do cat "$(_ai_box_tool_file "$t")"; done; } | sha256sum | cut -c1-32)
+  tag=$(IFS=-; echo "$*")
+  [ ${#tag} -le 100 ] || tag=$(printf '%s' "$*" | sha256sum | cut -c1-16)
+  img="ai-box-tools:$tag"
+  cur=$(docker image inspect -f '{{index .Config.Labels "ai-box.sig"}}' "$img" 2>/dev/null || true)
+  if [ "$cur" != "$sig" ] || [ -n "${AI_BOX_REBUILD_TOOLS:-}" ]; then
+    echo "ai-box: preparando o ambiente ($*): só na primeira vez ou quando algo muda." >&2
+    _ai_box_tools_dockerfile "$sig" "$@" | docker build -t "$img" - >&2 \
+      || { echo "ai-box: falhou a instalação das ferramentas ($*). Nada foi aberto." >&2; return 1; }
+  fi
+  echo "$img"
+}
+
+# _ai_box_tools_current  —  ferramentas do .ai-box.toml, expandidas (uma por linha)
+_ai_box_tools_current() {
+  [ -f .ai-box.toml ] || return 0
+  local -a t=()
+  mapfile -t t < <(_ai_box_list tools)
+  [ ${#t[@]} -gt 0 ] || return 0
+  _ai_box_tools_expand "${t[@]}"
+}
+
 
 # _ai_box_lists_flags  —  preenche o array lists_jail (do chamador) com as flags
 #   do ai-jail, pedindo confirmação se as listas mudaram desde a última vez.
@@ -385,9 +552,90 @@ _ai_box_install_local() {
 
 
 # -----------------------------------------------------------------------------
+# UM CONTAINER POR PROJETO (nome fixo)
+# -----------------------------------------------------------------------------
+#   Cada projeto abre num container de nome fixo: ai-box-<pasta>-<hash do caminho>
+#   (com --local: ...-local). Se um já estiver rodando (ex.: a janela do terminal
+#   foi fechada e o container ficou vivo esperando no "Select [q]:"), o ai-box
+#   avisa em vez de abrir outro, que ficaria travado esperando a memória do
+#   projeto ("the workstream is held by ...").
+#     [e] entrar nele (docker attach; para sair sem fechar: Ctrl-P Ctrl-Q)
+#     [p] parar o antigo e abrir um novo (docker stop: o proxy da homologação
+#         ainda faz o logout)
+#     [c] cancelar
+#   ai-box --ps lista os containers do ai-box abertos e a pasta de cada um.
+
+# _ai_box_cname [SUFIXO]  —  nome do container deste projeto
+_ai_box_cname() {
+  local b h
+  b=$(basename "$PWD" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/-\{2,\}/-/g; s/^[-.]*//; s/-$//' | cut -c1-40)
+  h=$(printf '%s' "$PWD" | sha256sum | cut -c1-8)
+  echo "ai-box-${b:-proj}-$h${1:+-$1}"
+}
+
+# _ai_box_ps  —  ai-box --ps
+_ai_box_ps() {
+  local out
+  out=$(docker ps --filter label=ai-box.project --format '{{.ID}}\t{{.RunningFor}}\t{{.Label "ai-box.project"}}\t{{.Names}}')
+  if [ -z "$out" ]; then echo "(nenhum ai-box aberto)"; return 0; fi
+  if command -v column >/dev/null; then
+    printf 'ID\tABERTO HÁ\tPROJETO\tNOME\n%s\n' "$out" | column -t -s $'\t'
+  else
+    printf '%s\n' "$out"
+  fi
+}
+
+# _ai_box_claim NOME  —  garante que não há outro container com esse nome.
+#   Saída 0 = pode abrir; 1 = não abrir; 2 = entrou no existente (já terminou).
+_ai_box_claim() {
+  local name=$1 info id st ago ans i
+  info=$(docker ps -a --filter "name=^/${name}\$" --format '{{.ID}}|{{.State}}|{{.RunningFor}}' 2>/dev/null)
+  [ -n "$info" ] || return 0
+  IFS='|' read -r id st ago <<<"$info"
+  if [ "$st" != running ]; then
+    docker rm -f "$name" >/dev/null 2>&1; return 0
+  fi
+  echo "ai-box: já existe um ai-box aberto para este projeto (aberto: $ago, $id)." >&2
+  if [ ! -t 0 ]; then echo "ai-box: sem terminal para perguntar; nada foi aberto (pare com: docker stop $name)." >&2; return 1; fi
+  read -r -p "  [e] entrar nele   [p] parar e abrir um novo   [c] cancelar: " ans
+  case "$ans" in
+    e|E)
+      echo "ai-box: entrando (para sair sem fechar: Ctrl-P Ctrl-Q; se a tela ficar parada, aperte Enter)." >&2
+      docker attach "$name"; return 2 ;;
+    p|P)
+      echo "ai-box: parando $id..." >&2
+      docker stop -t 15 "$name" >/dev/null
+      # --rm remove o container logo depois de parar; espera o nome ficar livre.
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        docker ps -a -q --filter "name=^/${name}\$" | grep -q . || return 0
+        sleep 1
+      done
+      docker rm -f "$name" >/dev/null 2>&1; return 0 ;;
+    *) echo "ai-box: cancelado." >&2; return 1 ;;
+  esac
+}
+
+
+# -----------------------------------------------------------------------------
 # ai-box  —  a função principal
 # -----------------------------------------------------------------------------
+# Arquivo e data de modificação desta versão carregada (para a auto-recarga).
+_AI_BOX_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+_AI_BOX_SRC_MTIME=$(stat -c "%Y %s %i" "$_AI_BOX_SRC" 2>/dev/null)
+
 ai-box() {
+
+  # ---------------------------------------------------------------------------
+  # AUTO-RECARGA: se este arquivo mudou depois que o terminal o carregou (git
+  # pull, setup.sh), carrega a versão nova e roda nela. Assim um terminal aberto
+  # antes da atualização não usa a função velha (sem precisar de source ~/.bashrc).
+  # ---------------------------------------------------------------------------
+  if [ -f "$_AI_BOX_SRC" ] && [ "$(stat -c "%Y %s %i" "$_AI_BOX_SRC" 2>/dev/null)" != "$_AI_BOX_SRC_MTIME" ]; then
+    echo "ai-box: o ai-box foi atualizado; carregando a versão nova." >&2
+    # shellcheck source=/dev/null
+    source "$_AI_BOX_SRC" || return 1
+    ai-box "$@"; return $?
+  fi
 
   # ---------------------------------------------------------------------------
   # Comandos de manutenção: olham só o PRIMEIRO argumento.
@@ -405,7 +653,41 @@ ai-box() {
     --status)      _ai_box_status;      return $? ;;
     --install-local) _ai_box_install_local; return $? ;;
     init)          shift; _ai_box_init "$@"; return $? ;;
+    --tools)       _ai_box_tools_catalog;   return $? ;;
+    --ps)          _ai_box_ps;              return $? ;;
   esac
+
+  # ---------------------------------------------------------------------------
+  # FERRAMENTAS: flags do catálogo (--go, --postgres...) em qualquer posição antes
+  # de um "--". Saem da lista de argumentos (o resto vai para o Claude) e, se
+  # houver alguma, substituem o tools do .ai-box.toml. --no-tools grava [].
+  # ---------------------------------------------------------------------------
+  local -a args=() tnew=()
+  local tset=0 a t endopts=0
+  for a in "$@"; do
+    if [ "$endopts" = 1 ]; then args+=("$a"); continue; fi
+    case "$a" in
+      --)         endopts=1; args+=("$a") ;;
+      --no-tools) tset=1 ;;
+      --?*)       if _ai_box_tool_file "${a#--}" >/dev/null; then tnew+=("${a#--}"); tset=1; else args+=("$a"); fi ;;
+      *)          args+=("$a") ;;
+    esac
+  done
+  set -- ${args[@]+"${args[@]}"}
+  if [ "$tset" = 1 ]; then
+    local tlist; tlist=$(_ai_box_tools_expand ${tnew[@]+"${tnew[@]}"}) || return 1
+    _ai_box_tools_write $tlist
+    if [ -n "$tlist" ]; then t=${tlist//$'\n'/, }; else t="nenhuma, só a base"; fi
+    echo "ai-box: ferramentas deste projeto: $t (gravado no .ai-box.toml)"
+  fi
+  local -a tools=()
+  mapfile -t tools < <(_ai_box_tools_current) || true
+  _ai_box_tools_current >/dev/null || return 1
+  if [ ${#tools[@]} -eq 0 ] && ! grep -qs '^[[:space:]]*tools[[:space:]]*=' .ai-box.toml; then
+    echo "ai-box: sem ferramentas declaradas: só a base (git, make, python3). Ex.: ai-box --go --postgres  (lista: ai-box --tools)" >&2
+    [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/ai-box/tools-migrated" ] \
+      || echo "ai-box: AVISO: a migração das ferramentas ainda não rodou. Rode ./setup.sh no ambient-setup." >&2
+  fi
 
   # --local (opcional): usa o Ollama na GPU como backend do Claude. Sem a flag,
   # nada abaixo muda o comportamento normal. Só vale como PRIMEIRO argumento.
@@ -678,10 +960,22 @@ EOS
     pre=( sh /opt/ai-box/homolog-run.sh "$AI_BOX_HOMOLOG_URL" "$hport" ${pre[@]+"${pre[@]}"} )
   fi
 
+  # Imagem: a base ou a das ferramentas do projeto (construída na 1ª vez).
+  local img; img=$(_ai_box_image ${tools[@]+"${tools[@]}"}) || return 1
+
+  # Nome fixo por projeto (ver _ai_box_claim): evita dois containers no mesmo
+  # projeto, que travariam esperando a memória um do outro.
+  local cname rc=0
+  if [ "$use_local" = 1 ]; then cname=$(_ai_box_cname local); else cname=$(_ai_box_cname); fi
+  _ai_box_claim "$cname" || rc=$?
+  [ "$rc" = 2 ] && return 0
+  [ "$rc" = 0 ] || return 1
+  run_flags+=( --name "$cname" --label "ai-box.project=$PWD" )
+
   if [ "$use_local" = 1 ]; then
-    docker run "${run_flags[@]}" ai-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" ${lists_jail[@]+"${lists_jail[@]}"} "${extra_jail[@]}" ai-memory run --yolo --project "$local_proj" claude --model "$model" "$@"
+    docker run "${run_flags[@]}" "$img" ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" ${lists_jail[@]+"${lists_jail[@]}"} "${extra_jail[@]}" ai-memory run --yolo --project "$local_proj" claude --model "$model" "$@"
   else
-    docker run "${run_flags[@]}" ai-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" ${lists_jail[@]+"${lists_jail[@]}"} "${extra_jail[@]}" ai-memory run --yolo claude "$@"
+    docker run "${run_flags[@]}" "$img" ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" ${lists_jail[@]+"${lists_jail[@]}"} "${extra_jail[@]}" ai-memory run --yolo claude "$@"
   fi
 }
 
@@ -698,19 +992,34 @@ EOS
 #   atual. Não sobrescreve um marcador que já exista. Evite aspas dentro de
 #   nomes de pasta (o nome vai literalmente para dentro do arquivo TOML).
 _ai_box_init() {
-  # ${1:-...}: se você passou um argumento, ele é o workspace; senão usa o nome
-  # da pasta-mãe. dirname "$PWD" = pasta-mãe; basename = só o último nome.
-  local ws="${1:-$(basename "$(dirname "$PWD")")}"
+  # Flags de ferramenta (ai-box init --go --postgres) saem da lista; o primeiro
+  # argumento que sobrar é o workspace. Sem argumento: o nome da pasta-mãe
+  # (dirname "$PWD" = pasta-mãe; basename = só o último nome).
+  local -a pos=() tnew=()
+  local a tset=0 tlist
+  for a in "$@"; do
+    case "$a" in
+      --no-tools) tset=1 ;;
+      --?*) _ai_box_tool_file "${a#--}" >/dev/null || { echo "ai-box init: flag desconhecida: $a (veja: ai-box --tools)" >&2; return 1; }
+            tnew+=("${a#--}"); tset=1 ;;
+      *) pos+=("$a") ;;
+    esac
+  done
+  if [ "$tset" = 1 ]; then tlist=$(_ai_box_tools_expand ${tnew[@]+"${tnew[@]}"}) || return 1; fi
+  local ws="${pos[0]:-$(basename "$(dirname "$PWD")")}"
   local proj; proj=$(basename "$PWD")
 
-  # Se já existe, não mexe: mostra o conteúdo atual e sai (return 0 = sem erro).
+  # Se já existe, não mexe: mostra o conteúdo atual.
   if [ -e .ai-memory.toml ]; then
     echo ".ai-memory.toml já existe; nada foi alterado:"
     cat .ai-memory.toml
-    return 0
+  else
+    # printf escreve as duas linhas do TOML; o \n separa as linhas.
+    printf 'workspace = "%s"\nproject = "%s"\n' "$ws" "$proj" > .ai-memory.toml
+    echo "criado .ai-memory.toml  (workspace=$ws, project=$proj)"
   fi
-
-  # printf escreve as duas linhas do TOML; o \n separa as linhas.
-  printf 'workspace = "%s"\nproject = "%s"\n' "$ws" "$proj" > .ai-memory.toml
-  echo "criado .ai-memory.toml  (workspace=$ws, project=$proj)"
+  if [ "$tset" = 1 ]; then
+    _ai_box_tools_write $tlist
+    echo "ferramentas gravadas no .ai-box.toml: ${tlist//$'\n'/ }"
+  fi
 }
