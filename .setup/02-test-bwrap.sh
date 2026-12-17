@@ -80,9 +80,9 @@ flags=(
 # -----------------------------------------------------------------------------
 # O comando em si:
 #
-#   docker run "${flags[@]}" claude-box bwrap ... true && echo BWRAP_OK
+#   docker run "${flags[@]}" ai-box bwrap ... true && echo BWRAP_OK
 #
-#   claude-box
+#   ai-box
 #       Nome da imagem criada no passo 1. O que vem DEPOIS do nome da imagem é
 #       o comando a executar dentro do container.
 #
@@ -107,4 +107,4 @@ flags=(
 #       falhar, você vê a mensagem de erro dele e NÃO vê BWRAP_OK.
 # -----------------------------------------------------------------------------
 docker run "${flags[@]}" \
-  claude-box bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev true && echo BWRAP_OK
+  ai-box bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev true && echo BWRAP_OK

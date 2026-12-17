@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # =============================================================================
-# 08-homolog-proxy.py  —  proxy da homologação para o claude-box (só um caminho)
+# 08-homolog-proxy.py  —  proxy da homologação para o ai-box (só um caminho)
 # =============================================================================
 #   Roda DENTRO do container, FORA do ai-jail (iniciado pelo 03 quando
-#   CLAUDE_BOX_HOMOLOG_URL está definida). Escuta só em 127.0.0.1:PORTA; o jail
+#   AI_BOX_HOMOLOG_URL está definida). Escuta só em 127.0.0.1:PORTA; o jail
 #   recebe essa porta por --forward-port e NÃO ganha acesso à rede local.
 #
 #   Uso: python3 -I 08-homolog-proxy.py http://192.168.0.12/desenv/ 8088
@@ -128,13 +128,13 @@ def main():
                                    "X-Requested-With": "XMLHttpRequest"})
         if b"disconnectSession" in data and not force:
             log("login: o sistema pediu para derrubar outra sessão deste usuário; NÃO forçado")
-            return False, 409, ("claude-box homolog: este usuário já tem sessão ativa em outro lugar "
-                                "(ex.: seu navegador). Saia dela, ou abra o claude-box com HOMOLOG_FORCE=1 "
+            return False, 409, ("ai-box homolog: este usuário já tem sessão ativa em outro lugar "
+                                "(ex.: seu navegador). Saia dela, ou abra o ai-box com HOMOLOG_FORCE=1 "
                                 "para derrubá-la.")
         if b"location.href" in data and b"formLogin" not in data:
             state["logged"] = True; log("login: ok"); return True, 200, ""
         log(f"login: falhou (HTTP {st}, {len(data)} bytes)")
-        return False, 401, "claude-box homolog: o login automático falhou (usuário/senha do .env?)."
+        return False, 401, "ai-box homolog: o login automático falhou (usuário/senha do .env?)."
 
     def do_logout():
         """Encerra a sessão no sistema (hyperevent do Caché). Chamar com lock."""
@@ -186,11 +186,11 @@ def main():
             path = urlsplit(self.path).path if self.path.startswith(("http://", "https://")) else self.path.split("?", 1)[0]
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             if self.command not in METHODS:
-                return self.deny(405, "claude-box homolog: método não permitido")
+                return self.deny(405, "ai-box homolog: método não permitido")
             if not path.startswith("/") or not allowed(path):
-                return self.deny(403, f"claude-box homolog: só {prefix}/ é permitido")
+                return self.deny(403, f"ai-box homolog: só {prefix}/ é permitido")
             if auth and posixpath.normpath(unquote(path)) == login_path:
-                return self.deny(403, "claude-box homolog: o login é feito pelo proxy; login.csp é bloqueado")
+                return self.deny(403, "ai-box homolog: o login é feito pelo proxy; login.csp é bloqueado")
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n) if n else None
             hdrs = {}
@@ -215,7 +215,7 @@ def main():
                         st, reason, hs, data = upstream(self.command, target, body, hdrs)
                         ctype = dict((k.lower(), v) for k, v in hs).get("content-type", "")
             except Exception as e:
-                return self.deny(502, f"claude-box homolog: falha ao falar com {up_origin}: {e}")
+                return self.deny(502, f"ai-box homolog: falha ao falar com {up_origin}: {e}")
             if ctype.startswith(TEXTUAL): data = rewrite(data)
             self.send_response(st, reason)
             for k, v in hs:
@@ -230,7 +230,7 @@ def main():
             self.end_headers()
             if self.command != "HEAD": self.wfile.write(data)
         do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_any
-        def do_CONNECT(self): self.deny(405, "claude-box homolog: CONNECT não permitido")
+        def do_CONNECT(self): self.deny(405, "ai-box homolog: CONNECT não permitido")
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
     srv.daemon_threads = True

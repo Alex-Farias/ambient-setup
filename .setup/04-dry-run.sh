@@ -22,7 +22,7 @@
 #      erro aparece aqui, sem risco.
 #   2) A variável AI_MEMORY_AUTH_TOKEN é listada pelo NOME (o valor não deve
 #      aparecer).
-#   3) ~/.claude montado (agent-state). Para isso o volume claude-home precisa
+#   3) ~/.claude montado (agent-state). Para isso o volume ai-box-home precisa
 #      estar montado, como nesta versão.
 #   4) A pasta do projeto montada no caminho real, gravável.
 #
@@ -53,10 +53,10 @@ flags=(
   #        para listar o --env pelo nome. O valor aqui é falso de propósito.
   -e AI_MEMORY_AUTH_TOKEN=valor-de-teste
 
-  # -v claude-home:/home/dev
+  # -v ai-box-home:/home/dev
   #        Monta o HOME persistente para o dry-run enxergar o ~/.claude já
   #        logado (o ai-jail só monta caminhos que existem).
-  -v claude-home:/home/dev
+  -v ai-box-home:/home/dev
 
   # -v "$PWD":"$PWD"  e  -w "$PWD"
   #        O projeto atual no seu caminho real, como na função do passo 3.
@@ -66,7 +66,7 @@ flags=(
 
 # -----------------------------------------------------------------------------
 # O comando:
-#   docker run FLAGS claude-box ai-jail --dry-run --forward-port 49374 \
+#   docker run FLAGS ai-box ai-jail --dry-run --forward-port 49374 \
 #       --env AI_MEMORY_AUTH_TOKEN --allow-host platform.claude.com \
 #       ai-memory run --yolo claude
 #
@@ -78,4 +78,4 @@ flags=(
 #   ai-memory run --yolo claude  o comando que SERIA executado dentro do jail.
 # -----------------------------------------------------------------------------
 docker run "${flags[@]}" \
-  claude-box ai-jail --dry-run --forward-port 49374 --env AI_MEMORY_AUTH_TOKEN --allow-host platform.claude.com ai-memory run --yolo claude
+  ai-box ai-jail --dry-run --forward-port 49374 --env AI_MEMORY_AUTH_TOKEN --allow-host platform.claude.com ai-memory run --yolo claude

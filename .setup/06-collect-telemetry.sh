@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # 06-collect-telemetry.sh: junta, numa pasta só, os dados do Claude Code e do
-# ai-memory dos repos que têm .ai-memory.toml (criado pelo claude-box-init).
+# ai-memory dos repos que têm .ai-memory.toml (criado pelo ai-box init).
 # =============================================================================
 #   Roda no HOST (WSL), nunca dentro do jail. NUNCA apaga nada da origem.
 #
@@ -24,7 +24,7 @@
 #   ATENÇÃO
 #     - O backup e o export do ai-memory são pedidos AO SERVIDOR (ele precisa
 #       estar no ar; o script o liga se estiver parado). Nada é parado: parar o
-#       ai-memory-server derruba a rede de todos os claude-box abertos.
+#       ai-memory-server derruba a rede de todos os ai-box abertos.
 #     - Os arquivos têm suas conversas inteiras e o config.toml do ai-memory.
 #       O script NÃO confere o .gitignore: o destino pode ir para um repo
 #       privado. Quem publicar assume o risco (veja a conversa sobre segurança).
@@ -33,7 +33,7 @@ set -euo pipefail
 
 ROOT="${COLLECT_ROOT:-$HOME/projects}"
 DEST="${COLLECT_DEST:-$HOME/projects/telemetry/data/raw}"
-IMAGE="claude-box"
+IMAGE="ai-box"
 SERVER="ai-memory-server"
 DRY=0
 case "${1:-}" in
@@ -50,7 +50,7 @@ fail() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || fail "docker não encontrado."
 docker info >/dev/null 2>&1       || fail "o Docker não responde (abra o Docker Desktop)."
 docker image inspect "$IMAGE" >/dev/null 2>&1       || fail "imagem $IMAGE não existe (rode o passo 1 do setup)."
-docker volume inspect claude-home >/dev/null 2>&1    || fail "volume claude-home não existe."
+docker volume inspect ai-box-home >/dev/null 2>&1    || fail "volume ai-box-home não existe."
 docker volume inspect ai-memory-data >/dev/null 2>&1 || fail "volume ai-memory-data não existe."
 
 # --- 1. repos com marcador -----------------------------------------------------
@@ -70,9 +70,9 @@ while IFS= read -r f; do
 done < <(find "$ROOT" -maxdepth 4 -name .ai-memory.toml -not -path '*/node_modules/*' 2>/dev/null | sort)
 [ ${#repos[@]} -gt 0 ] || fail "nenhum .ai-memory.toml válido em $ROOT."
 
-# --- 2. o que existe no volume claude-home (leitura) ---------------------------
-top=$(docker run --rm -u 1000 -v claude-home:/home/dev:ro "$IMAGE" ls -1a /home/dev/.claude 2>/dev/null || true)
-have=$(docker run --rm -u 1000 -v claude-home:/home/dev:ro "$IMAGE" ls -1 /home/dev/.claude/projects 2>/dev/null || true)
+# --- 2. o que existe no volume ai-box-home (leitura) ---------------------------
+top=$(docker run --rm -u 1000 -v ai-box-home:/home/dev:ro "$IMAGE" ls -1a /home/dev/.claude 2>/dev/null || true)
+have=$(docker run --rm -u 1000 -v ai-box-home:/home/dev:ro "$IMAGE" ls -1 /home/dev/.claude/projects 2>/dev/null || true)
 paths=()
 for p in history.jsonl file-history paste-cache plans sessions session-env shell-snapshots; do
   if printf '%s\n' "$top" | grep -qxF -- "$p"; then paths+=("$p"); fi
@@ -85,7 +85,7 @@ done
 
 if [ "$DRY" -eq 1 ]; then
   say "Dry-run: nada foi copiado nem parado"
-  printf '  copiaria do claude-home: %s\n' "${paths[@]}"
+  printf '  copiaria do ai-box-home: %s\n' "${paths[@]}"
   echo "  destino: $DEST"
   echo "  ai-memory: 1 backup + 1 export-okf por projeto, pedidos ao servidor (nada é parado)"
   exit 0
@@ -97,15 +97,15 @@ chmod 700 "$DEST" "$DEST/claude" "$DEST/ai-memory"
 
 # --- 4. Claude Code: cópia (volume somente leitura) ----------------------------
 say "Copiando histórico do Claude Code"
-docker run --rm -u 1000 -v claude-home:/home/dev:ro "$IMAGE" \
+docker run --rm -u 1000 -v ai-box-home:/home/dev:ro "$IMAGE" \
   tar cf - -C /home/dev/.claude "${paths[@]}" | tar xf - -C "$DEST/claude"
 printf '%s\n' "${repos[@]}" | tr '|' '\t' > "$DEST/repos.tsv"
 
 # --- 5. ai-memory: backup + export por projeto (pedidos ao servidor) -----------
 say "Exportando o ai-memory"
 stamp=$(date +%Y%m%d-%H%M%S)
-[ -f "$HOME/.claude-box-token" ] || fail "token do ai-memory não encontrado (~/.claude-box-token)."
-export AI_MEMORY_AUTH_TOKEN="$(cat "$HOME/.claude-box-token")"
+[ -f "$HOME/.ai-box-token" ] || fail "token do ai-memory não encontrado (~/.ai-box-token)."
+export AI_MEMORY_AUTH_TOKEN="$(cat "$HOME/.ai-box-token")"
 if [ "$(docker inspect -f '{{.State.Running}}' "$SERVER" 2>/dev/null || echo false)" != true ]; then
   docker start "$SERVER" >/dev/null 2>&1 || fail "não consegui ligar $SERVER."
   sleep 3

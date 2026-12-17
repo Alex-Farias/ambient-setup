@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 05-git-identity.sh: grava user.name/user.email do git no volume claude-home,
+# 05-git-identity.sh: grava user.name/user.email do git no volume ai-box-home,
 # para o git dentro do jail conseguir fazer commits (push continua no host).
 # Lê git-identity.env (só as 2 chaves, sem 'source') ou o git config do host.
 set -euo pipefail
@@ -29,9 +29,9 @@ fi
 if ! printf '%s' "$EMAIL" | grep -Eq '^[^@ ]+@[^@ ]+$'; then
   echo "ERRO: e-mail inválido: $EMAIL" >&2; exit 1
 fi
-docker image inspect claude-box >/dev/null 2>&1 || { echo "ERRO: imagem claude-box não existe (rode o passo 1)." >&2; exit 1; }
+docker image inspect ai-box >/dev/null 2>&1 || { echo "ERRO: imagem ai-box não existe (rode o passo 1)." >&2; exit 1; }
 
-docker run --rm -u 1000 -v claude-home:/home/dev -e HOME=/home/dev \
-  -e GN="$NAME" -e GE="$EMAIL" claude-box \
+docker run --rm -u 1000 -v ai-box-home:/home/dev -e HOME=/home/dev \
+  -e GN="$NAME" -e GE="$EMAIL" ai-box \
   sh -c 'git config --global user.name "$GN" && git config --global user.email "$GE" && git config --global --list'
-echo "OK: identidade gravada no volume claude-home."
+echo "OK: identidade gravada no volume ai-box-home."

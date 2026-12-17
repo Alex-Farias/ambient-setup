@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-# 01-build-image.sh  —  PASSO 1: construir a imagem Docker "claude-box"
+# 01-build-image.sh  —  PASSO 1: construir a imagem Docker "ai-box"
 # =============================================================================
 #
 # O QUE ISTO FAZ
-#   Cria (uma vez) uma imagem Docker chamada "claude-box" com tudo instalado:
+#   Cria (uma vez) uma imagem Docker chamada "ai-box" com tudo instalado:
 #   ai-jail + ai-memory + Claude Code + bubblewrap + ferramentas básicas.
 #   Essa imagem é o "ambiente padrão" reaproveitado por QUALQUER projeto: o
 #   código do projeto NÃO entra na imagem, ele é montado na hora de rodar
-#   (ver 03-claude-box-function.sh).
+#   (ver 03-ai-box-function.sh).
 #
 # ONDE RODAR
 #   No terminal do Ubuntu (WSL2), com o Docker Desktop aberto.
@@ -19,14 +19,14 @@
 #   rodar os instaladores). Próximas vezes: segundos, por causa do cache.
 #
 # COMO CONFERIR QUE DEU CERTO
-#   docker run --rm claude-box sh -c 'ai-jail --version; ai-memory --version; claude --version'
+#   docker run --rm ai-box sh -c 'ai-jail --version; ai-memory --version; claude --version'
 #   (cada ferramenta deve imprimir uma versão; se alguma disser "not found",
 #    o passo correspondente do Dockerfile abaixo falhou ou copiou o binário
 #    para o lugar errado)
 #
 # COMO ATUALIZAR AS FERRAMENTAS DEPOIS
 #   Rode o mesmo comando com --no-cache para forçar baixar tudo de novo:
-#     docker build --no-cache -t claude-box - <<'EOF' ...
+#     docker build --no-cache -t ai-box - <<'EOF' ...
 #   Sem --no-cache, o Docker reaproveita as camadas antigas e NÃO pega versões
 #   novas (as URLs "latest" só são consultadas quando a camada é refeita).
 #
@@ -34,7 +34,7 @@
 # O COMANDO, PEÇA POR PEÇA
 # =============================================================================
 #
-#   docker build -t claude-box - <<'EOF'
+#   docker build -t ai-box - <<'EOF'
 #   │      │      │  │         │ │
 #   │      │      │  │         │ └─ <<'EOF'  → "here-document": tudo entre esta
 #   │      │      │  │         │      linha e a linha "EOF" vira a ENTRADA do
@@ -48,16 +48,16 @@
 #   │      │      │  │                         pasta de contexto, então comandos
 #   │      │      │  │                         COPY/ADD de arquivos locais não
 #   │      │      │  │                         funcionam (aqui não precisamos).
-#   │      │      │  └─ claude-box → o nome da imagem.
+#   │      │      │  └─ ai-box → o nome da imagem.
 #   │      │      └─ -t           → "tag": dá nome à imagem. Sem isso ela fica
 #   │      │                         só com um ID hexadecimal difícil de usar.
-#   │      │                         Exemplo de uso depois: docker run claude-box
+#   │      │                         Exemplo de uso depois: docker run ai-box
 #   │      └─ build               → subcomando que constrói imagem.
 #   └─ docker                     → o cliente do Docker (Docker Desktop).
 #
 # =============================================================================
 
-docker build --build-arg INSTALL_OLLAMA="${CLAUDE_BOX_INSTALL_OLLAMA:-0}" -t claude-box - <<'EOF'
+docker build --build-arg INSTALL_OLLAMA="${AI_BOX_INSTALL_OLLAMA:-0}" -t ai-box - <<'EOF'
 # -----------------------------------------------------------------------------
 # FROM: a imagem-base. Tudo abaixo é construído em cima dela.
 #   ubuntu:26.04 é a imagem OFICIAL do Ubuntu 26.04 LTS ("resolute").
@@ -176,7 +176,7 @@ RUN curl -fsSL https://github.com/akitaonrails/ai-jail/releases/latest/download/
 #        Copia ORIGEM para DESTINO já com permissão 755 (-m755) e cria as
 #        pastas que faltarem (-D). Resultado: /usr/local/bin/ai-memory.
 #   POR QUE COPIAR PARA /usr/local/bin?
-#        Na hora de rodar, montamos um volume (claude-home) em /home/dev. Um
+#        Na hora de rodar, montamos um volume (ai-box-home) em /home/dev. Um
 #        volume montado ESCONDE o que a imagem tinha naquela pasta. Binário
 #        em ~/.local/bin sumiria; em /usr/local/bin fica seguro.
 #   SE FALHAR: o erro mais provável é o instalador ter colocado o binário em
@@ -188,7 +188,7 @@ RUN curl -fsSL https://github.com/akitaonrails/ai-memory/releases/latest/downloa
 
 # -----------------------------------------------------------------------------
 # RUN #3b: copiar o PACOTE DE HOOKS do ai-memory (correção do seu teste).
-#   O QUE ACONTECEU: no primeiro claude-box o ai-memory avisou "could not locate
+#   O QUE ACONTECEU: no primeiro ai-box o ai-memory avisou "could not locate
 #   hooks directory" e listou onde procurou (/usr/local/share/ai-memory/hooks/
 #   claude-code, /usr/share/ai-memory/hooks/claude-code, ...). O instalador tinha
 #   posto os hooks em /root/.local/lib/ai-memory/hooks/claude-code (confirmado
@@ -205,7 +205,7 @@ RUN curl -fsSL https://github.com/akitaonrails/ai-memory/releases/latest/downloa
 #     Copiamos a pasta inteira, e não só "claude-code", porque os hooks podem
 #     usar arquivos auxiliares ao lado.
 #   COMO CONFERIR depois do build:
-#     docker run --rm claude-box ls /usr/local/share/ai-memory/hooks/claude-code
+#     docker run --rm ai-box ls /usr/local/share/ai-memory/hooks/claude-code
 # -----------------------------------------------------------------------------
 RUN mkdir -p /usr/local/share/ai-memory \
     && cp -a /root/.local/lib/ai-memory/. /usr/local/share/ai-memory/
@@ -243,11 +243,11 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 RUN userdel -r ubuntu 2>/dev/null; useradd -m -u 1000 -s /bin/bash dev && mkdir -p /workspace && chown dev:dev /workspace
 
 # -----------------------------------------------------------------------------
-# RUN #5b: Ollama OPCIONAL (só para "claude-box --local"). Padrão: NÃO instala.
+# RUN #5b: Ollama OPCIONAL (só para "ai-box --local"). Padrão: NÃO instala.
 #   ARG INSTALL_OLLAMA=0 ... 1 instala; 0 deixa a imagem sem Ollama. Vem do
 #                            setup.sh (--local-yes / --local-no) ou do
-#                            "claude-box --install-local" pela variável
-#                            CLAUDE_BOX_INSTALL_OLLAMA no docker build.
+#                            "ai-box --install-local" pela variável
+#                            AI_BOX_INSTALL_OLLAMA no docker build.
 #   zstd ................... o instalador baixa um pacote .tar.zst (já vem no apt principal, ~1 MB).
 #   curl ... | sh .......... instalador oficial do Ollama. Dentro do container não
 #                            há systemd: o aviso de que o serviço não foi criado
@@ -273,7 +273,7 @@ USER dev
 # -----------------------------------------------------------------------------
 # ENV: variáveis de ambiente fixas dentro da imagem.
 #   HOME=/home/dev ............ garante que programas gravem config/login em
-#                               /home/dev (a pasta que vira o volume claude-home).
+#                               /home/dev (a pasta que vira o volume ai-box-home).
 #   DISABLE_AUTOUPDATER=1 ..... desliga a autoatualização do Claude Code (ver RUN #4).
 # -----------------------------------------------------------------------------
 ENV HOME=/home/dev DISABLE_AUTOUPDATER=1
