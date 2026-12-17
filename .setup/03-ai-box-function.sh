@@ -55,6 +55,12 @@
 #       projeto abre num container de nome fixo; se já houver um aberto, o
 #       ai-box pergunta se entra nele, para ele ou cancela.
 #
+#   ai-box --rename DESTINO [--dry-run]
+#       Move/renomeia a pasta do projeto levando o histórico do Claude Code
+#       (conversas e memory/) do volume. Destino: "novo" (pasta-irmã), um
+#       caminho, ou "PASTA/" (para dentro). Se o destino existir com arquivos,
+#       pergunta se junta. Ver _ai_box_rename.
+#
 #   ai-box --status
 #       Mostra se o Claude está logado (claude auth status), sem abrir o jail.
 #
@@ -617,6 +623,288 @@ _ai_box_claim() {
 
 
 # -----------------------------------------------------------------------------
+# ai-box --rename DESTINO [--dry-run]  —  move a pasta do projeto levando junto
+# o histórico do Claude Code (conversas e memory/) do volume ai-box-home
+# -----------------------------------------------------------------------------
+#   Rode na raiz do projeto, no WSL, com o ai-box dele fechado. Como é uma função
+#   do shell, no fim o terminal já fica na pasta nova.
+#
+#   DESTINO (parecido com o mv)
+#     ai-box --rename novo            só um nome: pasta-irmã, ../novo (troca o nome)
+#     ai-box --rename ../work/novo    caminho (com "/"): resolvido a partir da pasta
+#     ai-box --rename ~/work/novo       atual, como no shell; vira exatamente esse
+#     ai-box --rename ~/mono/apps/    com "/" no fim: PARA DENTRO, ~/mono/apps/<nome-atual>
+#   Diferença do mv: sem "/" no fim, uma pasta que já existe é o DESTINO, não o
+#   lugar onde entrar. Assim dá para preparar o caminho final antes:
+#     - não existe: cria (as pastas-mãe que faltarem são criadas após confirmar);
+#     - existe e está vazia: ocupa sem perguntar;
+#     - existe com arquivos: avisa e pergunta se junta [Y/n]. Nada é
+#       sobrescrito: se algum arquivo existir dos dois lados com conteúdo
+#       diferente, ou se os dois lados forem repositórios git, lista e aborta
+#       ANTES de mexer em qualquer coisa.
+#
+#   O QUE MUDA
+#     - a pasta (e tudo dentro, inclusive .git e .ai-memory.toml);
+#     - no volume: ~/.claude/projects/<caminho codificado> da pasta e das
+#       subpastas que tiverem histórico (o Claude Code troca tudo que não é
+#       letra/número por "-"). Se o destino já tiver histórico, junta: as sessões
+#       têm id único; no memory/, o MEMORY.md recebe as linhas que faltam e um
+#       arquivo de mesmo nome com conteúdo diferente aborta (antes de mexer);
+#     - a confirmação das listas do .ai-box.toml (o arquivo é o hash do caminho);
+#     - git worktree repair, se houver worktrees.
+#   O QUE NÃO MUDA (de propósito)
+#     - .ai-memory.toml: o ai-memory segue no mesmo workspace/project;
+#     - a aprovação do ai-jail: a tela aparece uma vez na pasta nova;
+#     - ~/.claude/history.jsonl (prompts da seta para cima) e a telemetria já
+#       coletada.
+#   Se o destino ficar dentro de outro repositório git (monorepo), avisa: o
+#   projeto vira um repositório aninhado. Unir os históricos é outro passo.
+
+# _AI_BOX_MERGE_SH  —  junta SRC em DST sem sobrescrever (roda no host e no container)
+#   sh -c "$_AI_BOX_MERGE_SH" _ check|apply ESPECIAL SRC DST
+#   check: lista (uma por linha) o que impede juntar; nada impressa = pode.
+#   apply: DST ausente ou vazio → mv; senão move o que falta, apaga de SRC as
+#          cópias idênticas e (ESPECIAL=1) acrescenta ao MEMORY.md as linhas novas.
+_AI_BOX_MERGE_SH='
+mode=$1; special=$2; src=$3; dst=$4
+same() { [ -f "$1" ] && [ -f "$2" ] && [ "$(sha256sum <"$1")" = "$(sha256sum <"$2")" ]; }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+mem() { [ "$special" = 1 ] && [ "${1##*/}" = MEMORY.md ] && [ -f "$src/$1" ] && [ -f "$dst/$1" ]; }
+case $mode in
+check)
+  [ -d "$dst" ] || { there "$dst" && echo "(o destino existe e não é uma pasta)"; exit 0; }
+  there "$src/.git" && there "$dst/.git" && echo ".git (os dois lados são repositórios git)"
+  cd "$src" || exit 1
+  find . -mindepth 1 ! -path ./.git ! -path "./.git/*" | while IFS= read -r p; do
+    p=${p#./}
+    there "$dst/$p" || continue
+    if [ -d "$p" ] && [ ! -L "$p" ]; then
+      { [ -d "$dst/$p" ] && [ ! -L "$dst/$p" ]; } || echo "$p"
+    else
+      mem "$p" || same "$p" "$dst/$p" || echo "$p"
+    fi
+  done ;;
+apply)
+  if ! there "$dst"; then mkdir -p "$(dirname "$dst")" && mv "$src" "$dst"; exit; fi
+  if [ -d "$dst" ] && [ -z "$(ls -A "$dst")" ]; then rmdir "$dst" && mv "$src" "$dst"; exit; fi
+  cd "$src" || exit 1
+  list=$(find . -mindepth 1 -type d)
+  printf "%s\n" "$list" | while IFS= read -r p; do
+    [ -n "$p" ] && [ -d "$p" ] || continue
+    there "$dst/$p" || mv "$p" "$dst/$p" || exit 1
+  done || exit 1
+  list=$(find . -mindepth 1 ! -type d)
+  printf "%s\n" "$list" | while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if ! there "$dst/$p"; then mv "$p" "$dst/$p" || exit 1
+    elif mem "${p#./}"; then
+      [ -n "$(tail -c1 "$dst/$p")" ] && echo >>"$dst/$p"
+      grep -vxF -f "$dst/$p" "$p" >>"$dst/$p"
+      rm -f "$p"
+    elif same "$p" "$dst/$p"; then rm -f "$p"
+    else echo "conflito inesperado: $p" >&2; exit 1
+    fi
+  done || exit 1
+  find . -depth -mindepth 1 -type d -empty -delete
+  cd / && rmdir "$src" ;;
+esac
+'
+
+# _ai_box_enc CAMINHO  —  nome da pasta de histórico do Claude Code para o caminho
+_ai_box_enc() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
+
+# _ai_box_home_sh SCRIPT ARGS...  —  roda um sh no volume ai-box-home (fora do jail)
+_ai_box_home_sh() {
+  local s=$1; shift
+  docker run --rm --user 1000:1000 -v ai-box-home:/home/dev ai-box sh -c "$s" _ "$@"
+}
+
+# _ai_box_ask PERGUNTA  —  [Y/n]; sem terminal, responde não
+_ai_box_ask() {
+  local ans
+  if [ ! -t 0 ]; then echo "ai-box: sem terminal para confirmar; nada foi feito." >&2; return 1; fi
+  read -r -p "$1 [Y/n] " ans
+  case "$ans" in ""|y|Y|s|S|yes|sim) return 0 ;; *) return 1 ;; esac
+}
+
+_ai_box_rename() {
+  local dest="" dry=0 a
+  for a in "$@"; do
+    case "$a" in
+      --dry-run) dry=1 ;;
+      -*) echo "ai-box --rename: opção desconhecida: $a" >&2; return 2 ;;
+      *) [ -z "$dest" ] || { echo "ai-box --rename: só um destino." >&2; return 2; }; dest=$a ;;
+    esac
+  done
+  if [ -z "$dest" ]; then
+    echo "uso: ai-box --rename NOVO_NOME|CAMINHO|PASTA/ [--dry-run]   (veja o comentário de _ai_box_rename)" >&2; return 2
+  fi
+
+  # --- caminhos ----------------------------------------------------------------
+  local old=$PWD new base
+  if [ ! -e .ai-memory.toml ] && [ ! -e .ai-box.toml ] && [ ! -e .git ]; then
+    echo "ai-box --rename: rode na raiz do projeto (não achei .ai-memory.toml, .ai-box.toml nem .git em $old)." >&2; return 1
+  fi
+  case "$dest" in /*) base=$dest ;; */*) base="$old/$dest" ;; *) base="$(dirname "$old")/$dest" ;; esac
+  case "$dest" in */) base="${base%/}/$(basename "$old")" ;; esac
+  new=$(realpath -m -s -- "$base") || return 1
+  case "$new" in
+    "$old")   echo "ai-box --rename: o destino é a própria pasta." >&2; return 1 ;;
+    "$old"/*) echo "ai-box --rename: o destino fica dentro da própria pasta." >&2; return 1 ;;
+  esac
+  case "$old" in "$new"/*) echo "ai-box --rename: o destino ($new) contém o projeto; escolha outra pasta." >&2; return 1 ;; esac
+
+  # --- docker / ai-box aberto ----------------------------------------------------
+  command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 \
+    || { echo "ai-box --rename: o Docker não responde (o histórico fica no volume ai-box-home)." >&2; return 1; }
+  local p open=""
+  while IFS= read -r p; do
+    case "$p" in "$old"|"$old"/*) open+="  $p"$'\n' ;; esac
+  done < <(docker ps --filter label=ai-box.project --format '{{.Label "ai-box.project"}}')
+  if [ -n "$open" ]; then
+    printf 'ai-box --rename: feche antes o ai-box aberto em:\n%s(veja: ai-box --ps)\n' "$open" >&2; return 1
+  fi
+  local hasvol=1
+  docker volume inspect ai-box-home >/dev/null 2>&1 || hasvol=0
+
+  # --- destino no host ---------------------------------------------------------------
+  local kind conf warn="" anc
+  if [ ! -e "$new" ] && [ ! -L "$new" ]; then kind=novo
+  elif [ ! -d "$new" ]; then echo "ai-box --rename: $new existe e não é uma pasta." >&2; return 1
+  elif [ -z "$(ls -A "$new")" ]; then kind=vazio
+  else
+    kind=juntar
+    conf=$(sh -c "$_AI_BOX_MERGE_SH" _ check 0 "$old" "$new") || return 1
+    if [ -n "$conf" ]; then
+      printf 'ai-box --rename: %s não está vazio e estes itens existem dos dois lados (nada foi feito):\n' "$new" >&2
+      printf '%s\n' "$conf" | head -20 | sed 's/^/  /' >&2
+      [ "$(printf '%s\n' "$conf" | wc -l)" -gt 20 ] && echo "  ..." >&2
+      return 1
+    fi
+  fi
+  anc=$(dirname "$new"); while [ ! -d "$anc" ]; do anc=$(dirname "$anc"); done
+  local mkparents=""; [ "$anc" = "$(dirname "$new")" ] || mkparents=$(dirname "$new")
+  local top; top=$(git -C "$anc" rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [ -n "$top" ] && [ -e "$old/.git" ]; then
+    warn+="  - o destino fica dentro do repositório git $top: o projeto vira um repositório"$'\n'
+    warn+="    ANINHADO (o git de lá registra só um ponteiro, sem os arquivos). Para unir os"$'\n'
+    warn+="    históricos use git subtree ou git filter-repo depois."$'\n'
+  fi
+  if [ ! -e "$old/.ai-memory.toml" ]; then
+    warn+="  - sem .ai-memory.toml: o ai-memory identifica o projeto pelo remote do git ou"$'\n'
+    warn+="    pelo NOME DA PASTA, e pode tratá-lo como projeto novo. Rode 'ai-box init' antes."$'\n'
+  fi
+  git config --global --get-all safe.directory 2>/dev/null | grep -qxF -- "$old" \
+    && warn+="  - o safe.directory global do git cita $old: atualize para $new."$'\n'
+
+  # --- histórico do Claude no volume -------------------------------------------------
+  #   Pastas com histórico: a raiz e as subpastas (até 4 níveis; sem .git e node_modules).
+  local -a hsrc=() hdst=() rels=()
+  local have="" rel d
+  if [ "$hasvol" = 1 ]; then
+    have=$(_ai_box_home_sh 'ls -1 /home/dev/.claude/projects 2>/dev/null' ) || have=""
+    while IFS= read -r d; do
+      rel=${d#"$old"}
+      if printf '%s\n' "$have" | grep -qxF -- "$(_ai_box_enc "$d")"; then
+        hsrc+=("$(_ai_box_enc "$d")"); hdst+=("$(_ai_box_enc "$new$rel")"); rels+=("$rel")
+      fi
+    done < <(printf '%s\n' "$old"; find "$old" -mindepth 1 -maxdepth 4 \( -name .git -o -name node_modules \) -prune -o -type d -print 2>/dev/null)
+  fi
+  local i vjoin=0 vconf=""
+  if [ ${#hsrc[@]} -gt 0 ]; then
+    local -a cargs=()
+    for i in "${!hsrc[@]}"; do cargs+=("/home/dev/.claude/projects/${hsrc[$i]}" "/home/dev/.claude/projects/${hdst[$i]}"); done
+    vconf=$(_ai_box_home_sh '
+      m=$1; shift
+      while [ $# -ge 2 ]; do
+        c=$(sh -c "$m" _ check 1 "$1" "$2") || exit 1
+        [ -n "$c" ] && printf "%s\n" "$c" | sed "s|^|${2##*/}/|"
+        [ -d "$2" ] && [ -n "$(ls -A "$2")" ] && echo "#juntar"
+        shift 2
+      done' "$_AI_BOX_MERGE_SH" "${cargs[@]}") \
+      || { echo "ai-box --rename: não consegui ler o volume ai-box-home." >&2; return 1; }
+    if printf '%s\n' "$vconf" | grep -qxF '#juntar'; then vjoin=1; fi
+    vconf=$(printf '%s\n' "$vconf" | grep -vxF '#juntar' || true)
+    if [ -n "$vconf" ]; then
+      echo "ai-box --rename: o histórico do Claude no destino já tem arquivos com o mesmo nome e conteúdo diferente (nada foi feito):" >&2
+      printf '%s\n' "$vconf" | head -20 | sed 's/^/  /' >&2
+      return 1
+    fi
+  fi
+
+  # --- plano -------------------------------------------------------------------------
+  echo "ai-box --rename"
+  echo "  de:   $old"
+  case "$kind" in
+    novo)   echo "  para: $new" ;;
+    vazio)  echo "  para: $new  (pasta vazia, será ocupada)" ;;
+    juntar) echo "  para: $new  (JUNTAR com o que já está lá)" ;;
+  esac
+  [ -n "$mkparents" ] && echo "  cria: $mkparents"
+  if [ "$hasvol" = 0 ]; then
+    echo "  histórico do Claude: volume ai-box-home não existe (nada a mover)"
+  elif [ ${#hsrc[@]} -eq 0 ]; then
+    echo "  histórico do Claude: nenhum para esta pasta"
+  else
+    echo "  histórico do Claude (volume ai-box-home):"
+    for i in "${!hsrc[@]}"; do echo "    ${hsrc[$i]} -> ${hdst[$i]}"; done
+    [ "$vjoin" = 1 ] && echo "    (o destino já tem histórico: as sessões e o memory/ serão juntados)"
+  fi
+  [ -n "$warn" ] && printf 'AVISOS:\n%s' "$warn"
+
+  if [ "$dry" = 1 ]; then echo "(--dry-run: nada foi feito)"; return 0; fi
+  if [ "$kind" = juntar ]; then
+    echo "AVISO: $new NÃO está vazio ($(ls -A "$new" | wc -l) itens, ex.: $(ls -A "$new" | head -3 | paste -sd, - | sed 's/,/, /g'))."
+    _ai_box_ask "Juntar o projeto com o conteúdo de lá?" || { echo "ai-box: cancelado."; return 1; }
+  elif [ -n "$mkparents" ] || [ -n "$warn" ]; then
+    _ai_box_ask "Continuar?" || { echo "ai-box: cancelado."; return 1; }
+  fi
+
+  # --- 1. pasta no host --------------------------------------------------------------
+  [ -z "$mkparents" ] || mkdir -p -- "$mkparents" || return 1
+  cd / || return 1
+  if ! sh -c "$_AI_BOX_MERGE_SH" _ apply 0 "$old" "$new"; then
+    cd "$old" 2>/dev/null || cd "$new" 2>/dev/null
+    echo "ai-box --rename: falhou ao mover a pasta. Confira $old e $new." >&2; return 1
+  fi
+
+  # --- 2. histórico no volume (se falhar e não foi junção, desfaz o passo 1) --------
+  if [ ${#hsrc[@]} -gt 0 ]; then
+    if ! _ai_box_home_sh '
+        m=$1; shift
+        while [ $# -ge 2 ]; do sh -c "$m" _ apply 1 "$1" "$2" || exit 1; shift 2; done' \
+        "$_AI_BOX_MERGE_SH" "${cargs[@]}"; then
+      if [ "$kind" != juntar ] && mv -- "$new" "$old"; then
+        [ "$kind" = vazio ] && mkdir -p -- "$new"
+        cd "$old" || true
+        echo "ai-box --rename: falhou ao mover o histórico; a pasta voltou para $old. Confira o volume com: ai-box --rename ... --dry-run" >&2
+      else
+        cd "$new" || true
+        echo "ai-box --rename: a pasta foi movida para $new, mas o histórico NÃO. Pastas no volume: ${hsrc[*]}" >&2
+      fi
+      return 1
+    fi
+  fi
+
+  # --- 3. confirmação das listas do .ai-box.toml (hash do caminho) --------------------
+  local so sn
+  for rel in "" "${rels[@]}"; do
+    so=$(PWD="$old$rel" _ai_box_lists_stamp); sn=$(PWD="$new$rel" _ai_box_lists_stamp)
+    [ -f "$so" ] && [ ! -e "$sn" ] && mv -- "$so" "$sn"
+  done
+
+  # --- 4. git worktrees -----------------------------------------------------------------
+  if [ -e "$new/.git" ] && [ "$(git -C "$new" worktree list 2>/dev/null | wc -l)" -gt 1 ]; then
+    git -C "$new" worktree repair && echo "  git worktree repair: ok"
+  fi
+
+  cd "$new" || return 1
+  echo "ai-box: pronto. Você está em $new"
+  echo "  na próxima abertura o ai-jail pede a configuração de novo (a aprovação é por caminho)."
+}
+
+
+# -----------------------------------------------------------------------------
 # ai-box  —  a função principal
 # -----------------------------------------------------------------------------
 # Arquivo e data de modificação desta versão carregada (para a auto-recarga).
@@ -655,6 +943,7 @@ ai-box() {
     init)          shift; _ai_box_init "$@"; return $? ;;
     --tools)       _ai_box_tools_catalog;   return $? ;;
     --ps)          _ai_box_ps;              return $? ;;
+    --rename)      shift; _ai_box_rename "$@";  return $? ;;
   esac
 
   # ---------------------------------------------------------------------------

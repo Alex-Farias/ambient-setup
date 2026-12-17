@@ -49,6 +49,7 @@ ai-box init --go --postgres   # cria .ai-memory.toml e grava as ferramentas do p
 ai-box                 # inicia jail + memory + claude --yolo, com as ferramentas do projeto
 ai-box --tools         # lista as ferramentas disponíveis
 ai-box --ps            # lista os ai-box abertos e a pasta de cada um
+ai-box --rename novo   # renomeia/move a pasta levando o histórico do Claude (--dry-run para ver antes)
 ai-box --config        # reajusta as permissões do jail deste projeto (não mexe no .ai-box.toml)
 ai-box --show-config   # mostra a aprovação salva e as listas do .ai-box.toml
 ai-box --mcp-setup     # registra o MCP do ai-memory (uma vez por máquina)
@@ -57,6 +58,23 @@ ai-box --mcp-setup     # registra o MCP do ai-memory (uma vez por máquina)
 Um container por projeto: cada projeto abre num container de nome fixo (`ai-box-<pasta>-<hash>`). Se já houver um aberto (ex.: a janela do terminal foi fechada com o Claude aberto, e o container ficou vivo), o `ai-box` pergunta: **[e]** entrar nele (`docker attach`; sair sem fechar: Ctrl-P Ctrl-Q), **[p]** parar e abrir um novo, ou **[c]** cancelar. Antes, um segundo `ai-box` no mesmo projeto travava esperando a memória ("the workstream is held by ...").
 
 Dois projetos ao mesmo tempo: `AI_BOX_MEM=1500m AI_BOX_CPUS=3 ai-box` em cada terminal.
+
+## Renomear ou mover um projeto (`ai-box --rename`)
+
+O histórico do Claude Code (conversas e `memory/`) fica no volume `ai-box-home`, numa pasta com o **caminho** do projeto codificado (`/home/x/projects/app` → `-home-x-projects-app`). Um `mv` comum deixa esse histórico órfão. Rode na raiz do projeto, no WSL, com o ai-box dele fechado:
+
+```bash
+ai-box --rename novo --dry-run   # mostra o plano e não faz nada
+ai-box --rename novo             # ../novo (só troca o nome)
+ai-box --rename ../work/novo     # caminho com "/": a partir da pasta atual
+ai-box --rename ~/mono/apps/     # "/" no fim: para dentro (~/mono/apps/<nome-atual>)
+```
+
+- **Destino existente:** se estiver vazio, é ocupado (dá para preparar o caminho antes). Se tiver arquivos, o comando avisa e pergunta se junta `[Y/n]`. Nada é sobrescrito: se um arquivo existir dos dois lados com conteúdo diferente, ou se os dois lados forem repositórios git, ele lista e aborta antes de mexer.
+- **Vai junto:** o histórico da pasta e das subpastas (no destino, as sessões são juntadas e o `MEMORY.md` recebe as linhas que faltam), a confirmação das listas do `.ai-box.toml` e o `git worktree repair`. Se o histórico falhar, a pasta volta para o lugar.
+- **Não muda:** o `.ai-memory.toml`, então o ai-memory segue no mesmo projeto (sem o marcador, o comando avisa: rode `ai-box init` antes). A aprovação do ai-jail é pedida de novo uma vez, e o `history.jsonl` (seta para cima) fica com o caminho antigo.
+- **Monorepo:** se o destino estiver dentro de outro repositório git, o comando avisa que o projeto vira um repositório aninhado. Unir os históricos (`git subtree`/`filter-repo`) é um passo à parte.
+- **Git:** o histórico não é afetado, porque o `.git` vai junto com a pasta.
 
 ## Ferramentas do projeto (`ai-box --go --postgres`)
 
