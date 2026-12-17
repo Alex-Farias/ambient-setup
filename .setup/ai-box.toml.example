@@ -1,0 +1,16 @@
+# .ai-box.toml  —  listas do projeto para o ai-box (copie para a raiz do projeto)
+# Versionado no git. O "ai-box --config" não mexe neste arquivo.
+# Toda mudança aqui é mostrada e precisa de "s" antes de abrir o jail.
+
+# Sites liberados além da lista padrão do ai-jail (registries, github...).
+# Cada um libera também os subdomínios, nas portas 443 e 80 (ou só na porta dada).
+allow_sites = [
+  "docs.python.org",
+  # "exemplo.com:8443",
+]
+
+# Arquivos/globs que o agente vê vazios (relativos ao projeto).
+mask = [
+  ".env",
+  ".env.*",
+]

@@ -29,6 +29,9 @@
 #       Qualquer argumento depois de --config segue para o Claude.
 #         Exemplo:  ai-box --config --model opus
 #
+#       NÃO mexe no .ai-box.toml (sites liberados e máscaras do projeto): ele
+#       só faz a confirmação dessas listas ser pedida de novo.
+#
 #   ai-box --show-config
 #       Só MOSTRA a aprovação salva do projeto atual (arquivo .toml). Não
 #       inicia nada.
@@ -163,39 +166,154 @@ _ai_box_server_up() {
 #     /home/dev/.config/ai-jail/projects/<nome-da-pasta>-<hash>.toml
 #   (o seu log mostrou, por exemplo, websocketTest-43a36e7a792fe8522246.toml).
 #   Sem esse arquivo o ai-jail considera o projeto novo e refaz a tela de
-#   configuração (você já viu isso funcionar quando apagou o workspace-*.toml).
+#   configuração.
 #
-#   docker run --rm --user 1000:1000 -v ai-box-home:/home/dev ai-box sh -c '...' _ "$name"
-#     Container descartável que só monta o volume do HOME e roda um pequeno
-#     script. O "_" é o $0 do script; "$name" vira o $1 dentro dele.
-#   "$1"-*.toml
-#     Aspas protegem o nome da pasta; o "-*.toml" é expandido pelo shell.
-#     Se existirem duas pastas com o MESMO nome em caminhos diferentes, as duas
-#     aprovações são apagadas (elas só serão perguntadas de novo; nada se perde).
+#   Quais arquivos são "deste projeto" (_AI_BOX_POLICY_PICK, roda no container):
+#     1) só NOME-<20 hex>.toml. Antes era NOME-*.toml, e o --config no projeto
+#        "app" apagava também a aprovação de "app-web" (app-web-<hash>.toml).
+#     2) entre esses, se algum cita o caminho exato do projeto ("$PWD" entre
+#        aspas, como o ai-jail grava), fica só ele. Assim duas pastas com o MESMO
+#        nome em caminhos diferentes não se apagam. Se nenhum cita o caminho,
+#        valem todos os do passo 1 (só serão perguntados de novo; nada se perde).
+#   A lista do .ai-box.toml (allow_sites, mask) NÃO fica aqui: o --config não a
+#   toca. Ele só zera a confirmação das listas, que é pedida de novo.
+_AI_BOX_POLICY_PICK='
+  dir=/home/dev/.config/ai-jail/projects; name=$1; path=$2
+  h="[0-9a-f]"; hex="$h$h$h$h$h$h$h$h$h$h$h$h$h$h$h$h$h$h$h$h"
+  all=""; exact=""
+  for f in "$dir"/"$name"-$hex.toml; do
+    [ -e "$f" ] || continue
+    all="$all$f
+"
+    grep -qF "\"$path\"" "$f" 2>/dev/null && exact="$exact$f
+"
+  done
+  if [ -n "$exact" ]; then printf "%s" "$exact"; else printf "%s" "$all"; fi
+'
+
 _ai_box_policy_reset() {
   local name; name=$(basename "$PWD")
-  echo "ai-box: resetando as permissões do ai-jail para '$name' (a tela de configuração vai aparecer de novo)."
+  echo "ai-box: resetando as permissões do ai-jail para '$PWD' (a tela de configuração vai aparecer de novo)."
   docker run --rm --user 1000:1000 -v ai-box-home:/home/dev ai-box sh -c '
-    found=0
-    for f in /home/dev/.config/ai-jail/projects/"$1"-*.toml; do
-      if [ -e "$f" ]; then rm -f "$f"; echo "removido: $f"; found=1; fi
-    done
-    [ "$found" = 1 ] || echo "(nenhuma aprovação salva para este projeto; a configuração será pedida de qualquer forma)"
-  ' _ "$name"
+    pick=$1; shift
+    files=$(sh -c "$pick" _ "$@")
+    if [ -z "$files" ]; then
+      echo "(nenhuma aprovação salva para este projeto; a configuração será pedida de qualquer forma)"
+    else
+      printf "%s\n" "$files" | while IFS= read -r f; do rm -f "$f" && echo "removido: $f"; done
+    fi
+  ' _ "$_AI_BOX_POLICY_PICK" "$name" "$PWD"
+  rm -f "$(_ai_box_lists_stamp)"
 }
 
 
 # -----------------------------------------------------------------------------
-# _ai_box_policy_show  —  mostra a aprovação salva do projeto atual
+# _ai_box_policy_show  —  mostra a aprovação salva e as listas do .ai-box.toml
 # -----------------------------------------------------------------------------
 _ai_box_policy_show() {
   docker run --rm --user 1000:1000 -v ai-box-home:/home/dev ai-box sh -c '
-    found=0
-    for f in /home/dev/.config/ai-jail/projects/"$1"-*.toml; do
-      if [ -e "$f" ]; then echo "# $f"; cat "$f"; echo; found=1; fi
-    done
-    [ "$found" = 1 ] || echo "(nenhuma aprovação salva para este projeto)"
-  ' _ "$(basename "$PWD")"
+    pick=$1; shift
+    files=$(sh -c "$pick" _ "$@")
+    [ -n "$files" ] || { echo "(nenhuma aprovação salva do ai-jail para este projeto)"; exit 0; }
+    printf "%s\n" "$files" | while IFS= read -r f; do echo "# $f"; cat "$f"; echo; done
+  ' _ "$_AI_BOX_POLICY_PICK" "$(basename "$PWD")" "$PWD"
+  echo "# .ai-box.toml (listas do projeto)"
+  if [ -f .ai-box.toml ]; then
+    _ai_box_lists_text || return $?
+    if [ -f "$(_ai_box_lists_stamp)" ] && [ "$(_ai_box_lists_text)" = "$(cat "$(_ai_box_lists_stamp)")" ]; then
+      echo "(confirmadas)"
+    else
+      echo "(ainda não confirmadas: o próximo ai-box vai perguntar)"
+    fi
+  else
+    echo "(sem .ai-box.toml)"
+  fi
+}
+
+
+# -----------------------------------------------------------------------------
+# LISTAS DO PROJETO (.ai-box.toml): sites liberados e máscaras
+# -----------------------------------------------------------------------------
+#   Arquivo na raiz do projeto, versionado no git. O --config nunca o toca.
+#
+#       allow_sites = [
+#         "docs.python.org",        # vira --allow-host docs.python.org
+#         "exemplo.com:8443",       # porta específica
+#       ]
+#       mask = [".env", ".env.*"]  # vira --mask .env --mask .env.*
+#
+#   - O site libera também os subdomínios (regra do --allow-host do ai-jail), nas
+#     portas 443 e 80, ou só na porta indicada. Somam-se à lista padrão do
+#     ai-jail (registries, github...). Curinga "*." é desnecessário.
+#   - mask: o arquivo/glob aparece vazio para o agente (relativo ao projeto).
+#   - Valores entre aspas; "#" começa comentário (não use # dentro dos valores).
+#
+#   CONFIRMAÇÃO: o agente pode editar o .ai-box.toml (o projeto é gravável no
+#   jail). Para ele não se dar acesso sozinho, a cada mudança das listas o ai-box
+#   mostra o que vai valer e pede "s" FORA do jail, antes de abrir. A versão
+#   confirmada fica em ~/.config/ai-box/lists/<hash do caminho> (no WSL, fora do
+#   alcance do agente). Clone novo ou --config: pergunta de novo.
+
+# _ai_box_list CHAVE  —  imprime os valores de CHAVE = [ ... ] do .ai-box.toml
+#   awk: tira comentários, acha "CHAVE =", junta as linhas até o "]" e devolve
+#   cada valor entre aspas (duplas ou simples), um por linha.
+_ai_box_list() {
+  awk -v k="$1" '
+    { sub(/#.*/, "") }
+    !inl && !done && $0 ~ "^[ \t]*" k "[ \t]*=" { inl = 1; sub(/^[^=]*=/, "") }
+    inl { buf = buf " " $0; if ($0 ~ /\]/) { inl = 0; done = 1 } }
+    END { gsub(/'\''/, "\"", buf); n = split(buf, p, "\""); for (i = 2; i <= n; i += 2) if (p[i] != "") print p[i] }
+  ' .ai-box.toml
+}
+
+# _ai_box_lists_text  —  listas validadas, em texto estável (uma linha por item).
+#   Sai com erro se algum valor for inválido (nada é aplicado).
+_ai_box_lists_text() {
+  local v bad=0
+  while IFS= read -r v; do
+    if [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$ ]]; then echo "allow_sites $v"
+    else echo "ai-box: .ai-box.toml: site inválido em allow_sites: '$v' (use host ou host:porta)" >&2; bad=1; fi
+  done < <(_ai_box_list allow_sites)
+  while IFS= read -r v; do
+    if [[ "$v" != -* && "$v" != *[[:space:]]* ]]; then echo "mask $v"
+    else echo "ai-box: .ai-box.toml: valor inválido em mask: '$v' (sem espaços e sem começar com -)" >&2; bad=1; fi
+  done < <(_ai_box_list mask)
+  return "$bad"
+}
+
+# _ai_box_lists_stamp  —  caminho da versão confirmada das listas deste projeto
+_ai_box_lists_stamp() {
+  local h; h=$(printf '%s' "$PWD" | sha256sum | cut -c1-32)
+  echo "${XDG_CONFIG_HOME:-$HOME/.config}/ai-box/lists/$h"
+}
+
+# _ai_box_lists_flags  —  preenche o array lists_jail (do chamador) com as flags
+#   do ai-jail, pedindo confirmação se as listas mudaram desde a última vez.
+_ai_box_lists_flags() {
+  lists_jail=()
+  [ -f .ai-box.toml ] || return 0
+  local text stamp old ans kind v
+  text=$(_ai_box_lists_text) || { echo "ai-box: corrija o .ai-box.toml; nada foi aberto." >&2; return 1; }
+  stamp=$(_ai_box_lists_stamp)
+  old=""; [ -f "$stamp" ] && old=$(cat "$stamp")
+  if [ "$text" != "$old" ]; then
+    echo "ai-box: as listas do .ai-box.toml mudaram (ou ainda não foram confirmadas neste projeto)."
+    echo "  vão valer:"
+    if [ -n "$text" ]; then printf '%s\n' "$text" | sed 's/^/    /'; else echo "    (nada)"; fi
+    if [ -n "$old" ]; then
+      echo "  antes:"; printf '%s\n' "$old" | sed 's/^/    /'
+    fi
+    if [ ! -t 0 ]; then echo "ai-box: sem terminal para confirmar; nada foi aberto." >&2; return 1; fi
+    read -r -p "  Aplicar? [s/N] " ans
+    case "$ans" in s|S|sim|y|Y) ;; *) echo "ai-box: cancelado; nada foi aberto."; return 1 ;; esac
+    mkdir -p "$(dirname "$stamp")" && printf '%s' "$text" > "$stamp"
+  fi
+  while read -r kind v; do
+    case "$kind" in
+      allow_sites) lists_jail+=( --allow-host "$v" ) ;;
+      mask)        lists_jail+=( --mask "$v" ) ;;
+    esac
+  done <<<"$text"
 }
 
 
@@ -418,6 +536,10 @@ ai-box() {
   local -a extra_jail=()
   read -r -a extra_jail <<<"${AI_BOX_JAIL_FLAGS:-}"
 
+  # Listas do .ai-box.toml (allow_sites, mask), confirmadas fora do jail.
+  local -a lists_jail=()
+  _ai_box_lists_flags || return $?
+
   # ---------------------------------------------------------------------------
   # MODO --local: Ollama na GPU como backend (só entra se use_local=1).
   #   AI_BOX_LOCAL_MODEL ....... modelo (padrão qwen3:8b); baixado sozinho se faltar
@@ -557,9 +679,9 @@ EOS
   fi
 
   if [ "$use_local" = 1 ]; then
-    docker run "${run_flags[@]}" ai-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" "${extra_jail[@]}" ai-memory run --yolo --project "$local_proj" claude --model "$model" "$@"
+    docker run "${run_flags[@]}" ai-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" ${lists_jail[@]+"${lists_jail[@]}"} "${extra_jail[@]}" ai-memory run --yolo --project "$local_proj" claude --model "$model" "$@"
   else
-    docker run "${run_flags[@]}" ai-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" "${extra_jail[@]}" ai-memory run --yolo claude "$@"
+    docker run "${run_flags[@]}" ai-box ${pre[@]+"${pre[@]}"} ai-jail "${jail_flags[@]}" ${lists_jail[@]+"${lists_jail[@]}"} "${extra_jail[@]}" ai-memory run --yolo claude "$@"
   fi
 }
 

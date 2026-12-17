@@ -25,6 +25,7 @@ Requisitos: WSL2 + Docker Desktop (integração WSL ativa) + `openssl`.
 | `06-collect-telemetry.sh` | coleta a telemetria (Claude Code + ai-memory) dos repos com `.ai-memory.toml` |
 | `07-extract-telemetry.py` | extrai um CSV da telemetria, sem o texto das conversas (roda no WSL) |
 | `08-homolog-proxy.py` | proxy da homologação (só um caminho, login e logout automáticos) |
+| `ai-box.toml.example` | modelo do `.ai-box.toml` do projeto (sites liberados e máscaras) |
 | `08-homolog-run.sh` | sobe o proxy, tira a credencial do ambiente e roda o Claude por cima |
 
 ## Vindo do claude-box
@@ -44,12 +45,26 @@ O projeto se chamava **claude-box**. Depois de atualizar o repo, rode `./setup.s
 cd ~/projects/meu-projeto
 ai-box init            # cria .ai-memory.toml (memória isolada por projeto)
 ai-box                 # inicia jail + memory + claude --yolo
-ai-box --config        # reajusta as permissões do jail deste projeto
-ai-box --show-config   # mostra a aprovação salva
+ai-box --config        # reajusta as permissões do jail deste projeto (não mexe no .ai-box.toml)
+ai-box --show-config   # mostra a aprovação salva e as listas do .ai-box.toml
 ai-box --mcp-setup     # registra o MCP do ai-memory (uma vez por máquina)
 ```
 
 Dois projetos ao mesmo tempo: `AI_BOX_MEM=1500m AI_BOX_CPUS=3 ai-box` em cada terminal.
+
+## Sites liberados e máscaras (`.ai-box.toml`)
+
+Listas por projeto, num arquivo na raiz versionado no git (modelo em `ai-box.toml.example`):
+
+```toml
+allow_sites = ["docs.python.org", "exemplo.com:8443"]   # vira --allow-host
+mask        = [".env", ".env.*"]                        # vira --mask
+```
+
+- Cada site libera também os subdomínios, nas portas 443 e 80 (ou só na porta indicada), além da lista padrão do ai-jail.
+- O `ai-box --config` não toca neste arquivo: ele só apaga a aprovação do ai-jail deste projeto. Antes ele apagava também a de projetos com nome parecido (`app` levava junto `app-web`).
+- **Confirmação:** o agente pode editar o `.ai-box.toml`. Por isso, sempre que as listas mudam (e no primeiro uso, num clone novo ou depois do `--config`), o `ai-box` mostra o que vai valer e pede `s` antes de abrir. A versão confirmada fica em `~/.config/ai-box/lists/`, no WSL, fora do alcance do agente.
+- Para um teste rápido sem mexer no arquivo: `AI_BOX_JAIL_FLAGS="--allow-host exemplo.com" ai-box` (só nesta execução).
 
 ## Modo `--local` (Ollama na GPU)
 
@@ -99,7 +114,7 @@ Ligada por padrão quando o `.env` do projeto tem `HOMOLOG_URL=http://192.168.0.
 
 - Porta: `AI_BOX_HOMOLOG_PORT` (padrão 8088). Log: `docker exec CONTAINER cat /tmp/homolog-proxy.log`.
 - Atalho sugerido no `~/.bashrc`: `alias ai-box-homolog='AI_BOX_HOMOLOG_URL=http://192.168.0.12/desenv/ ai-box'`.
-- Login automático: `HOMOLOG_USER` e `HOMOLOG_PASS` no `.env` do projeto (ou no arquivo de `AI_BOX_HOMOLOG_ENV`). O `ai-box` lê só essas duas chaves e as entrega ao proxy por stdin; o proxy faz o login em `login.csp`, guarda a sessão fora do jail e refaz o login quando ela expira. O agente não recebe a senha nem o cookie, e `login.csp` fica bloqueado para ele. O `.env` deve estar no `.gitignore` e no `mask` do `.ai-jail`.
+- Login automático: `HOMOLOG_USER` e `HOMOLOG_PASS` no `.env` do projeto (ou no arquivo de `AI_BOX_HOMOLOG_ENV`). O `ai-box` lê só essas duas chaves e as entrega ao proxy por stdin; o proxy faz o login em `login.csp`, guarda a sessão fora do jail e refaz o login quando ela expira. O agente não recebe a senha nem o cookie, e `login.csp` fica bloqueado para ele. O `.env` deve estar no `.gitignore` e no `mask` do `.ai-box.toml`.
 - Logout: ao fechar o Claude, o proxy recebe SIGTERM e encerra a sessão no sistema (hyperevent do Caché em `%25CSP.Broker.cls`), evitando o 409 na próxima abertura. Confira em `/tmp/homolog-proxy.log` (`logout: ...`). `kill -9`/queda do Docker não fazem logout.
 - Sessão em outro lugar: o proxy não derruba (responde 409); para forçar, `HOMOLOG_FORCE=1`.
 - Limitações: tudo o que o agente fizer fica no nome do usuário do `.env`; links absolutos gerados por JavaScript no navegador podem escapar da reescrita e serão bloqueados pelo jail.
