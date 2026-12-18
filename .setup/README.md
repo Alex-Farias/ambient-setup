@@ -108,6 +108,29 @@ mask        = [".env", ".env.*"]                        # vira --mask
 - **Confirmação:** o agente pode editar o `.ai-box.toml`. Por isso, sempre que as listas mudam (e no primeiro uso, num clone novo ou depois do `--config`), o `ai-box` mostra o que vai valer e pede `s` antes de abrir. A versão confirmada fica em `~/.config/ai-box/lists/`, no WSL, fora do alcance do agente.
 - Para um teste rápido sem mexer no arquivo: `AI_BOX_JAIL_FLAGS="--allow-host exemplo.com" ai-box` (só nesta execução).
 
+## Pastas de apoio (`imports` no `.ai-box.toml`)
+
+Pastas da máquina que o agente pode **ler** além do projeto (docs, outro repositório de referência, specs). Somente leitura nas duas camadas: `-v ...:ro` no Docker e `--map` no ai-jail.
+
+```toml
+imports = [
+  "../docs-api",                     # aparece no mesmo caminho do host
+  "~/specs/pagamentos:/apoio/specs", # aparece como /apoio/specs (apelido)
+]
+```
+
+```bash
+ai-box --import ../docs-api        # acrescenta ao imports do .ai-box.toml e abre
+ai-box --import-once ../docs-api   # só nesta sessão, sem gravar
+```
+
+- Caminho relativo: a partir da pasta do projeto. `~` é o home do WSL.
+- As máscaras do projeto (`mask`) valem também dentro de cada pasta de apoio, no mesmo caminho relativo: `.env` esconde `<pasta>/.env`.
+- Recusadas: `/`, o home inteiro, pastas do Windows (`/mnt/...`), o projeto e pastas que o contêm ou que estão dentro dele. O apelido precisa ser absoluto e não pode cair em pastas do sistema da caixa (`/usr`, `/etc`, `/home/dev`...).
+- Pasta que não existe: só aviso, e o ai-box abre sem ela. No `--import`, porém, nada é gravado.
+- Entram na mesma confirmação das outras listas. O `--import-once` pergunta toda vez e não fica registrado.
+- Para remover, edite o `.ai-box.toml`. A mudança vale na próxima abertura: um ai-box já aberto mantém as pastas com que abriu.
+
 ## Modo `--local` (Ollama na GPU)
 
 Opcional. `ai-box --local` roda o Claude Code com um modelo local no Ollama, em vez da nuvem. Sem a flag, `ai-box` continua igual (nuvem, sem GPU, sem Ollama). O ai-jail e o ai-memory seguem ativos nos dois modos.

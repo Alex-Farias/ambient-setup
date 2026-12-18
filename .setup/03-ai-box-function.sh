@@ -64,6 +64,11 @@
 #   ai-box --status
 #       Mostra se o Claude está logado (claude auth status), sem abrir o jail.
 #
+#   ai-box --import PASTA   /   ai-box --import-once PASTA
+#       Pasta de apoio SOMENTE LEITURA. --import grava no imports do
+#       .ai-box.toml; --import-once vale só nesta sessão. "PASTA:/apelido"
+#       monta em outro caminho. Ver "PASTAS DE APOIO".
+#
 #   AI_BOX_JAIL_FLAGS="..." ai-box
 #       Acrescenta flags do ai-jail só nesta execução, sem editar o arquivo.
 #         Exemplo:  AI_BOX_JAIL_FLAGS="--allow-host exemplo.com" ai-box
@@ -252,6 +257,7 @@ _ai_box_policy_show() {
 # LISTAS DO PROJETO (.ai-box.toml): sites liberados e máscaras
 # -----------------------------------------------------------------------------
 #   Arquivo na raiz do projeto, versionado no git. O --config nunca o toca.
+#   (O imports, pastas de apoio, está em "PASTAS DE APOIO", mais abaixo.)
 #
 #       allow_sites = [
 #         "docs.python.org",        # vira --allow-host docs.python.org
@@ -300,8 +306,17 @@ _ai_box_lists_text() {
     if [[ "$v" != -* && "$v" != *[[:space:]]* ]]; then out+="mask $v"$'\n'
     else echo "ai-box: .ai-box.toml: valor inválido em mask: '$v' (sem espaços e sem começar com -)" >&2; bad=1; fi
   done < <(_ai_box_list mask)
+  # pastas de apoio: já resolvidas (caminho absoluto real). Pasta que não existe
+  # só gera aviso e fica de fora (quando aparecer, a lista muda e pergunta de novo).
+  local rc
+  while IFS= read -r v; do
+    rc=0; v=$(_ai_box_import_resolve "$v") || rc=$?
+    case "$rc" in 0) out+="imports $v"$'\n' ;; 2) ;; *) bad=1 ;; esac
+  done < <(_ai_box_list imports)
   [ "$bad" = 0 ] || return 1
-  printf '%s' "$out" | awk '!seen[$0]++'
+  out=$(printf '%s' "$out" | awk '!seen[$0]++')
+  _ai_box_imports_dup_dest "$out" || return 1
+  [ -z "$out" ] || printf '%s\n' "$out"
 }
 
 # _ai_box_lists_stamp  —  caminho da versão confirmada das listas deste projeto
@@ -384,16 +399,20 @@ _ai_box_tools_hosts() {
   done
 }
 
-# _ai_box_tools_write NOME...  —  grava tools = [...] no .ai-box.toml (troca o que
-#   havia; o resto do arquivo fica como está)
-_ai_box_tools_write() {
-  local line="tools = [" t sep="" tmp
+# _ai_box_tools_write NOME...  —  grava tools = [...] no .ai-box.toml
+_ai_box_tools_write() { _ai_box_toml_write_list tools "$@"; }
+
+# _ai_box_toml_write_list CHAVE VALOR...  —  grava CHAVE = [...] no .ai-box.toml
+#   (troca o que havia; o resto do arquivo fica como está)
+_ai_box_toml_write_list() {
+  local key=$1; shift
+  local line="$key = [" t sep="" tmp
   for t in "$@"; do line="$line$sep\"$t\""; sep=", "; done
   line="$line]"
   if [ -f .ai-box.toml ]; then
     tmp=$(mktemp)
-    awk '
-      !skip && /^[ \t]*tools[ \t]*=/ { skip = 1 }
+    awk -v k="$key" '
+      !skip && $0 ~ "^[ \t]*" k "[ \t]*=" { skip = 1 }
       skip { if ($0 ~ /\]/) skip = 0; next }
       { print }
     ' .ai-box.toml > "$tmp" && cat "$tmp" > .ai-box.toml; rm -f "$tmp"
@@ -460,33 +479,176 @@ _ai_box_tools_current() {
 }
 
 
-# _ai_box_lists_flags  —  preenche o array lists_jail (do chamador) com as flags
-#   do ai-jail, pedindo confirmação se as listas mudaram desde a última vez.
+# _ai_box_lists_flags  —  preenche os arrays lists_jail (flags do ai-jail) e
+#   lists_run (flags do docker run) do chamador, pedindo confirmação se as listas
+#   mudaram desde a última vez. Usa também imports_once do chamador (pastas do
+#   --import-once), que é confirmada a cada vez e nunca é gravada.
 _ai_box_lists_flags() {
-  lists_jail=()
-  [ -f .ai-box.toml ] || return 0
-  local text stamp old ans kind v
-  text=$(_ai_box_lists_text) || { echo "ai-box: corrija o .ai-box.toml; nada foi aberto." >&2; return 1; }
-  stamp=$(_ai_box_lists_stamp)
-  old=""; [ -f "$stamp" ] && old=$(cat "$stamp")
-  if [ "$text" != "$old" ]; then
-    echo "ai-box: as listas do .ai-box.toml mudaram (ou ainda não foram confirmadas neste projeto)."
-    echo "  vão valer:"
-    if [ -n "$text" ]; then printf '%s\n' "$text" | sed 's/^/    /'; else echo "    (nada)"; fi
-    if [ -n "$old" ]; then
-      echo "  antes:"; printf '%s\n' "$old" | sed 's/^/    /'
+  lists_jail=(); lists_run=()
+  local text="" stamp old ans kind v once="" rc
+  if [ -f .ai-box.toml ]; then
+    text=$(_ai_box_lists_text) || { echo "ai-box: corrija o .ai-box.toml; nada foi aberto." >&2; return 1; }
+    stamp=$(_ai_box_lists_stamp)
+    old=""; [ -f "$stamp" ] && old=$(cat "$stamp")
+    if [ "$text" != "$old" ]; then
+      echo "ai-box: as listas do .ai-box.toml mudaram (ou ainda não foram confirmadas neste projeto)."
+      echo "  vão valer:"
+      if [ -n "$text" ]; then printf '%s\n' "$text" | sed 's/^/    /'; else echo "    (nada)"; fi
+      if [ -n "$old" ]; then
+        echo "  antes:"; printf '%s\n' "$old" | sed 's/^/    /'
+      fi
+      if [ ! -t 0 ]; then echo "ai-box: sem terminal para confirmar; nada foi aberto." >&2; return 1; fi
+      read -r -p "  Aplicar? [s/N] " ans
+      case "$ans" in s|S|sim|y|Y) ;; *) echo "ai-box: cancelado; nada foi aberto."; return 1 ;; esac
+      mkdir -p "$(dirname "$stamp")" && printf '%s' "$text" > "$stamp"
     fi
-    if [ ! -t 0 ]; then echo "ai-box: sem terminal para confirmar; nada foi aberto." >&2; return 1; fi
-    read -r -p "  Aplicar? [s/N] " ans
-    case "$ans" in s|S|sim|y|Y) ;; *) echo "ai-box: cancelado; nada foi aberto."; return 1 ;; esac
-    mkdir -p "$(dirname "$stamp")" && printf '%s' "$text" > "$stamp"
   fi
+
+  # --import-once: confirma toda vez (não há versão salva para comparar).
+  if [ ${#imports_once[@]} -gt 0 ]; then
+    for v in "${imports_once[@]}"; do
+      rc=0; v=$(_ai_box_import_resolve "$v") || rc=$?
+      case "$rc" in 0) once+="imports $v"$'\n' ;; 2) ;; *) echo "ai-box: nada foi aberto." >&2; return 1 ;; esac
+    done
+    once=$(printf '%s' "$once" | awk -v t="$text" 'BEGIN { n = split(t, l, "\n"); for (i = 1; i <= n; i++) have[l[i]] = 1 } !have[$0] && !seen[$0]++')
+    if [ -n "$once" ]; then
+      _ai_box_imports_dup_dest "$text"$'\n'"$once" || { echo "ai-box: nada foi aberto." >&2; return 1; }
+      echo "ai-box: pastas de apoio só nesta sessão (não grava no .ai-box.toml):"
+      printf '%s\n' "$once" | sed 's/^/    /'
+      if [ ! -t 0 ]; then echo "ai-box: sem terminal para confirmar; nada foi aberto." >&2; return 1; fi
+      read -r -p "  Aplicar? [s/N] " ans
+      case "$ans" in s|S|sim|y|Y) ;; *) echo "ai-box: cancelado; nada foi aberto."; return 1 ;; esac
+      text+=$'\n'"$once"
+    fi
+  fi
+
+  # máscaras do projeto, repetidas em cada pasta de apoio (relativas a ela)
+  local -a masks=() dests=()
+  local src dest m
   while read -r kind v; do
     case "$kind" in
       allow_sites) lists_jail+=( --allow-host "$v" ) ;;
-      mask)        lists_jail+=( --mask "$v" ) ;;
+      mask)        lists_jail+=( --mask "$v" ); masks+=("$v") ;;
+      imports)
+        src=${v%%:*}; dest=${v#*:}; [ "$v" = "$src" ] && dest=$src
+        # Docker: host SRC -> DEST, só leitura. ai-jail: DEST já existe no
+        # container, então mapeia no mesmo caminho, só leitura (--map).
+        lists_run+=( -v "$src:$dest:ro" )
+        lists_jail+=( --map "$dest" )
+        dests+=("$dest") ;;
     esac
   done <<<"$text"
+  for dest in ${dests[@]+"${dests[@]}"}; do
+    for m in ${masks[@]+"${masks[@]}"}; do lists_jail+=( --mask "$dest/$m" ); done
+  done
+  [ ${#dests[@]} -eq 0 ] || echo "ai-box: pastas de apoio (só leitura): ${dests[*]}" >&2
+}
+
+
+# -----------------------------------------------------------------------------
+# PASTAS DE APOIO (imports no .ai-box.toml, flags --import / --import-once)
+# -----------------------------------------------------------------------------
+#       imports = [
+#         "../docs-api",                     # aparece no mesmo caminho do host
+#         "~/specs/pagamentos:/apoio/specs", # aparece como /apoio/specs
+#       ]
+#
+#   ai-box --import ../docs-api        acrescenta ao imports do .ai-box.toml e abre
+#   ai-box --import-once ../docs-api   só nesta sessão (não grava)
+#
+#   - Somente leitura nas duas camadas: -v ...:ro no Docker e --map no ai-jail.
+#   - As máscaras do projeto (mask) valem também em cada pasta de apoio, com o
+#     mesmo caminho relativo: ".env" esconde <pasta>/.env.
+#   - Caminho relativo: a partir da pasta do projeto; "~": o home do WSL.
+#   - Recusa: "/", o home inteiro, pastas do Windows (/mnt/...), o projeto ou
+#     pastas que o contenham ou estejam dentro dele. O apelido (depois de ":")
+#     tem de ser absoluto e não pode cair em pastas do sistema da caixa.
+#   - Pasta que não existe: só aviso; abre sem ela.
+#   - Entram na mesma confirmação "Aplicar? [s/N]" das outras listas.
+
+# _ai_box_import_resolve VALOR  —  imprime "ORIGEM" ou "ORIGEM:DESTINO" com a
+#   origem real (realpath) do host. Saída 0 = ok; 1 = inválido (erro já
+#   impresso); 2 = pasta não existe (aviso já impresso).
+_ai_box_import_resolve() {
+  local spec=$1 src dest="" real proj home p
+  if [[ "$spec" == *:* ]]; then src=${spec%%:*}; dest=${spec#*:}; else src=$spec; fi
+  if [ -z "$src" ] || [[ "$spec" == *\"* || "$spec" == -* ]]; then
+    echo "ai-box: imports: valor inválido: '$spec'" >&2; return 1
+  fi
+  case "$src" in
+    "~")   src=$HOME ;;
+    "~/"*) src="$HOME/${src#\~/}" ;;
+    /*)    ;;
+    *)     src="$PWD/$src" ;;
+  esac
+  if [[ "$src" == /mnt/* ]]; then
+    echo "ai-box: imports: '$spec' é pasta do Windows (/mnt/...); use pastas do Linux do WSL." >&2; return 1
+  fi
+  if [ ! -e "$src" ]; then
+    echo "ai-box: aviso: pasta de apoio '$spec' não existe; seguindo sem ela." >&2; return 2
+  fi
+  [ -d "$src" ] || { echo "ai-box: imports: '$spec' não é uma pasta." >&2; return 1; }
+  real=$(realpath -e -- "$src") || return 1
+  proj=$(realpath -e -- "$PWD"); home=$(realpath -m -- "$HOME")
+  if [[ "$real" == /mnt/* ]]; then
+    echo "ai-box: imports: '$spec' aponta para pasta do Windows ($real); use pastas do Linux do WSL." >&2; return 1
+  fi
+  if [ "$real" = / ] || [ "$real" = "$home" ]; then
+    echo "ai-box: imports: '$spec' é a raiz ou o home inteiro; escolha uma pasta específica." >&2; return 1
+  fi
+  if [[ "$proj/" == "$real"/* ]]; then
+    echo "ai-box: imports: '$spec' é o projeto ou contém o projeto." >&2; return 1
+  fi
+  if [[ "$real/" == "$proj"/* ]]; then
+    echo "ai-box: imports: '$spec' está dentro do projeto (já visível)." >&2; return 1
+  fi
+  [ -n "$dest" ] || dest=$real
+  if [[ "$dest" != /* || "$dest" == *:* || "$dest" =~ (^|/)\.\.?(/|$) || "$dest" == *//* ]]; then
+    echo "ai-box: imports: apelido inválido em '$spec' (use caminho absoluto, ex.: /apoio/docs)." >&2; return 1
+  fi
+  dest=${dest%/}
+  [ -n "$dest" ] || { echo "ai-box: imports: apelido '/' não é permitido." >&2; return 1; }
+  for p in /bin /boot /dev /etc /home/dev /lib /lib32 /lib64 /libx32 /opt /proc /root /run /sbin /sys /tmp /usr /var; do
+    if [[ "$dest/" == "$p"/* ]]; then
+      echo "ai-box: imports: '$dest' cai em pasta do sistema da caixa ($p); use um apelido, ex.: /apoio/nome." >&2; return 1
+    fi
+  done
+  if [[ "$proj/" == "$dest"/* || "$dest/" == "$proj"/* ]]; then
+    echo "ai-box: imports: '$dest' se sobrepõe ao projeto." >&2; return 1
+  fi
+  if [ "$dest" = "$real" ]; then echo "$real"; else echo "$real:$dest"; fi
+}
+
+# _ai_box_imports_dup_dest TEXTO  —  erro se duas pastas de apoio caem no mesmo
+#   destino ou uma dentro da outra.
+_ai_box_imports_dup_dest() {
+  printf '%s\n' "$1" | awk '
+    $1 == "imports" { v = substr($0, 9); i = index(v, ":"); d[++n] = (i ? substr(v, i + 1) : v) }
+    END {
+      for (a = 1; a <= n; a++) for (b = 1; b <= n; b++)
+        if (a != b && (d[a] == d[b] || index(d[b] "/", d[a] "/") == 1)) {
+          printf "ai-box: imports: destinos se sobrepõem: %s e %s\n", d[a], d[b] > "/dev/stderr"; exit 1
+        }
+    }'
+}
+
+# _ai_box_imports_add VALOR...  —  ai-box --import: valida e acrescenta ao imports
+#   do .ai-box.toml (grava como você escreveu; relativo continua relativo).
+_ai_box_imports_add() {
+  local -a cur=()
+  local v c dup rc tmp=""
+  mapfile -t cur < <([ -f .ai-box.toml ] && _ai_box_list imports)
+  for v in "$@"; do
+    rc=0; _ai_box_import_resolve "$v" >/dev/null 2>"${tmp:=$(mktemp)}" || rc=$?
+    if [ "$rc" = 2 ]; then echo "ai-box: --import: a pasta '$v' não existe." >&2
+    elif [ "$rc" != 0 ]; then cat "$tmp" >&2; fi
+    [ "$rc" = 0 ] || { rm -f "$tmp"; echo "ai-box: nada foi gravado nem aberto." >&2; return 1; }
+    dup=0; for c in ${cur[@]+"${cur[@]}"}; do [ "$c" = "$v" ] && dup=1; done
+    [ "$dup" = 1 ] || cur+=("$v")
+  done
+  rm -f "$tmp"
+  _ai_box_toml_write_list imports ${cur[@]+"${cur[@]}"}
+  echo "ai-box: pastas de apoio deste projeto: ${cur[*]} (gravado no .ai-box.toml)"
 }
 
 
@@ -951,18 +1113,31 @@ ai-box() {
   # de um "--". Saem da lista de argumentos (o resto vai para o Claude) e, se
   # houver alguma, substituem o tools do .ai-box.toml. --no-tools grava [].
   # ---------------------------------------------------------------------------
-  local -a args=() tnew=()
-  local tset=0 a t endopts=0
+  # PASTAS DE APOIO: --import PASTA grava no imports do .ai-box.toml;
+  # --import-once PASTA vale só nesta sessão (imports_once, lido pelo
+  # _ai_box_lists_flags). Aceitam também --import=PASTA. Repetíveis.
+  local -a args=() tnew=() inew=() imports_once=()
+  local tset=0 a t endopts=0 want=""
   for a in "$@"; do
     if [ "$endopts" = 1 ]; then args+=("$a"); continue; fi
+    case "$want" in
+      import) inew+=("$a"); want=""; continue ;;
+      once)   imports_once+=("$a"); want=""; continue ;;
+    esac
     case "$a" in
       --)         endopts=1; args+=("$a") ;;
       --no-tools) tset=1 ;;
+      --import)        want=import ;;
+      --import=*)      inew+=("${a#--import=}") ;;
+      --import-once)   want=once ;;
+      --import-once=*) imports_once+=("${a#--import-once=}") ;;
       --?*)       if _ai_box_tool_file "${a#--}" >/dev/null; then tnew+=("${a#--}"); tset=1; else args+=("$a"); fi ;;
       *)          args+=("$a") ;;
     esac
   done
+  [ -z "$want" ] || { echo "ai-box: --import / --import-once precisa de uma pasta. Ex.: ai-box --import ../docs" >&2; return 1; }
   set -- ${args[@]+"${args[@]}"}
+  if [ ${#inew[@]} -gt 0 ]; then _ai_box_imports_add "${inew[@]}" || return 1; fi
   if [ "$tset" = 1 ]; then
     local tlist; tlist=$(_ai_box_tools_expand ${tnew[@]+"${tnew[@]}"}) || return 1
     _ai_box_tools_write $tlist
@@ -1107,9 +1282,11 @@ ai-box() {
   local -a extra_jail=()
   read -r -a extra_jail <<<"${AI_BOX_JAIL_FLAGS:-}"
 
-  # Listas do .ai-box.toml (allow_sites, mask), confirmadas fora do jail.
-  local -a lists_jail=()
+  # Listas do .ai-box.toml (allow_sites, mask, imports), confirmadas fora do
+  # jail. imports: lists_run traz os -v ...:ro do Docker; lists_jail, o --map.
+  local -a lists_jail=() lists_run=()
   _ai_box_lists_flags || return $?
+  run_flags+=( ${lists_run[@]+"${lists_run[@]}"} )
 
   # ---------------------------------------------------------------------------
   # MODO --local: Ollama na GPU como backend (só entra se use_local=1).

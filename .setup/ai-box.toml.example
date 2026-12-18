@@ -19,3 +19,11 @@ mask = [
   ".env",
   ".env.*",
 ]
+
+# Pastas de apoio, SOMENTE LEITURA (ou: ai-box --import ../pasta).
+# Relativas à pasta do projeto; "~" é o home do WSL. "ORIGEM:/apelido" monta
+# em outro caminho. As máscaras acima valem também dentro delas.
+imports = [
+  # "../docs-api",
+  # "~/specs/pagamentos:/apoio/specs",
+]
