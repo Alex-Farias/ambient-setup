@@ -2,7 +2,7 @@
 # Versionado no git. O "ai-box --config" não mexe neste arquivo.
 
 # Ferramentas do projeto (ai-box --tools lista as opções). Também dá para
-# gravar pela linha de comando: ai-box --go --postgres
+# acrescentar pela linha de comando: ai-box --go --postgres (--no-tools zera)
 tools = ["go", "postgres"]
 
 # Toda mudança nas listas abaixo é mostrada e precisa de "s" antes de abrir o jail.

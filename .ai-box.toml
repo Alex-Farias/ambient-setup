@@ -1,2 +1,2 @@
-# ferramentas (padrão dos projetos anteriores ao ai-box com tools; troque com: ai-box --go ...)
+# ferramentas (padrão dos projetos anteriores ao ai-box com tools; acrescente com: ai-box --go ...; --no-tools zera)
 tools = ["go", "postgres", "python"]

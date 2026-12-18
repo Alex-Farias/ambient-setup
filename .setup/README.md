@@ -1,11 +1,11 @@
-# docs/setup — ambiente ai-box
+# .setup — ambiente ai-box
 
 Container genérico para rodar `ai-jail` + `ai-memory` + Claude Code (`--yolo`) em qualquer projeto.
 
 ## Máquina nova
 
 ```bash
-git clone <repo> && cd <repo>/docs/setup
+git clone <repo> && cd <repo>/.setup
 ./setup.sh            # passos 1-5
 source ~/.bashrc
 ```
@@ -25,10 +25,11 @@ Requisitos: WSL2 + Docker Desktop (integração WSL ativa) + `openssl`.
 | `06-collect-telemetry.sh` | coleta a telemetria (Claude Code + ai-memory) dos repos com `.ai-memory.toml` |
 | `07-extract-telemetry.py` | extrai um CSV da telemetria, sem o texto das conversas (roda no WSL) |
 | `08-homolog-proxy.py` | proxy da homologação (só um caminho, login e logout automáticos) |
-| `09-test-tools.sh` | constrói e testa as ferramentas do catálogo (todas ou as indicadas) |
-| `tools/` | catálogo de ferramentas: um script por ferramenta (`NN-nome.sh`) |
-| `ai-box.toml.example` | modelo do `.ai-box.toml` do projeto (sites liberados e máscaras) |
 | `08-homolog-run.sh` | sobe o proxy, tira a credencial do ambiente e roda o Claude por cima |
+| `09-test-tools.sh` | constrói e testa as ferramentas do catálogo (todas ou as indicadas) e apaga o que construiu |
+| `tools/` | catálogo de ferramentas: um script por ferramenta (`NN-nome.sh`) |
+| `ai-box.toml.example` | modelo do `.ai-box.toml` do projeto (ferramentas, sites liberados, máscaras e pastas de apoio) |
+| `SKILLS-ARCHITECTURE.md` | guia de skills do agente para monorepos (SDD + TDD); não é usado pelo ai-box |
 
 ## Vindo do claude-box
 
@@ -47,13 +48,21 @@ O projeto se chamava **claude-box**. Depois de atualizar o repo, rode `./setup.s
 cd ~/projects/meu-projeto
 ai-box init --go --postgres   # cria .ai-memory.toml e grava as ferramentas do projeto
 ai-box                 # inicia jail + memory + claude --yolo, com as ferramentas do projeto
-ai-box --tools         # lista as ferramentas disponíveis
+ai-box --node          # acrescenta uma ferramenta (ai-box --tools lista todas)
+ai-box --mask .env     # esconde um arquivo do agente (--mask-once: só nesta sessão)
+ai-box --import ../docs  # pasta de apoio só leitura (--import-once: só nesta sessão)
 ai-box --ps            # lista os ai-box abertos e a pasta de cada um
 ai-box --rename novo   # renomeia/move a pasta levando o histórico do Claude (--dry-run para ver antes)
 ai-box --config        # reajusta as permissões do jail deste projeto (não mexe no .ai-box.toml)
 ai-box --show-config   # mostra a aprovação salva e as listas do .ai-box.toml
+ai-box --login         # login do Claude fora do jail (--status: só mostra se está logado)
 ai-box --mcp-setup     # registra o MCP do ai-memory (uma vez por máquina)
+ai-box --local         # modelo local no Ollama (opcional; ver "Modo --local")
 ```
+
+As flags do ai-box (ferramentas, `--mask`, `--import`) podem vir juntas e em qualquer ordem. O que não for flag do ai-box segue para o Claude (`ai-box --resume`).
+
+A função se recarrega sozinha quando o `03-ai-box-function.sh` muda (git pull): não é preciso `source ~/.bashrc` depois de atualizar o repo.
 
 Um container por projeto: cada projeto abre num container de nome fixo (`ai-box-<pasta>-<hash>`). Se já houver um aberto (ex.: a janela do terminal foi fechada com o Claude aberto, e o container ficou vivo), o `ai-box` pergunta: **[e]** entrar nele (`docker attach`; sair sem fechar: Ctrl-P Ctrl-Q), **[p]** parar e abrir um novo, ou **[c]** cancelar. Antes, um segundo `ai-box` no mesmo projeto travava esperando a memória ("the workstream is held by ...").
 
@@ -83,14 +92,18 @@ A imagem base é mínima (git, curl, make, python3, ripgrep, jq). Cada projeto d
 ```bash
 ai-box --go --postgres   # grava tools = ["go", "postgres"] no .ai-box.toml e abre
 ai-box                   # próximas vezes: lê o .ai-box.toml e abre com o ambiente pronto
-ai-box --node --redis    # troca a escolha (substitui a anterior)
+ai-box --redis           # acrescenta: tools = ["go", "postgres", "redis"]
+ai-box --no-tools --node # troca tudo: tools = ["node"]
 ai-box --no-tools        # só a base
 ```
 
-- Catálogo (`ai-box --tools`): C/C++, Python (venv, pip, uv), Node.js (npm, pnpm, yarn, TypeScript), Bun, Deno, Go, Rust, Java (Maven, Gradle), Kotlin, .NET, PHP (Composer), Ruby, Elixir/Erlang, Zig, Lua, Perl, R, Dart, PostgreSQL, MySQL, MariaDB, SQLite, Redis e Terraform. Os nomes alternativos também valem (`--typescript`, `--pg`, `--csharp`...). As dependências entram sozinhas (`--kotlin` traz o Java; `--rust` traz o C).
+- Catálogo (`ai-box --tools`): C/C++, Python (venv, pip, uv), Node.js via nvm (npm, pnpm, yarn, TypeScript), Bun, Deno, Go, Rust, Java (Maven, Gradle), Kotlin, .NET, PHP (Composer), Ruby, Elixir/Erlang, Zig, Lua, Perl, R, Dart, PostgreSQL, MySQL, MariaDB, SQLite, Redis e Terraform. Os nomes alternativos também valem (`--typescript`, `--pg`, `--csharp`...). As dependências entram sozinhas (`--kotlin` traz o Java; `--rust` traz o C).
 - Cada combinação vira uma imagem `ai-box-tools:<nomes>`, construída **na primeira vez** (demora alguns minutos) e reaproveitada depois, inclusive por outros projetos com a mesma combinação. Só é refeita quando a base ou o script de uma ferramenta muda. Para forçar: `AI_BOX_REBUILD_TOOLS=1 ai-box`.
 - Ferramentas que precisam de sites fora da lista padrão do ai-jail (ex.: Rust → `static.rust-lang.org`, Ruby → `rubygems.org`) os trazem junto; eles entram na mesma confirmação do `allow_sites`.
-- Nova ferramenta: um arquivo em `.setup/tools/NN-nome.sh` (veja um existente; o cabeçalho traz desc, aliases, needs, conflicts, hosts e check). Testar: `./09-test-tools.sh nome` (sem nome, testa todas).
+- Nova ferramenta: um arquivo em `.setup/tools/NN-nome.sh` (veja um existente; o cabeçalho traz desc, aliases, needs, conflicts, hosts e check). Testar: `./09-test-tools.sh nome` (sem nome, testa todas). O teste apaga só o que construiu: as imagens novas e os registros novos do cache de build; o que já existia fica. Para manter tudo: `./09-test-tools.sh --keep nome`.
+- **Node via nvm** (`--node`): a LTS vem instalada como padrão. `node`, `npm`, `pnpm`, `yarn`, `tsc` e `tsx` seguem o `.nvmrc` do projeto sozinhos, porque o jail não lê `.bashrc` e o `nvm use` não teria efeito. Versão que falta: `nvm install` dentro da caixa, que grava em `~/.nvm` (persiste entre sessões e projetos) e usa o `nodejs.org`, liberado junto com a ferramenta. A versão do build (em `/opt`, só leitura) sempre tem prioridade sobre o `~/.nvm`, que é gravável e compartilhado. `npm install -g` só funciona nas versões instaladas pelo `nvm install`.
+- **Bancos** (`--postgres`, `--mysql`, `--redis`...): só os programas vêm na imagem; não há servidor ligado. O agente sobe o banco dentro do jail e ele morre ao fechar a sessão. Guarde os dados numa pasta do projeto (ex.: `initdb -D .pgdata`, no `.gitignore`): em `/tmp` eles somem, e no HOME ficam visíveis para todos os projetos.
+- **Docker:** não há Docker dentro da caixa. O agente lê e edita `Dockerfile` e `docker-compose.yml`, mas `docker build`/`docker compose` você roda no WSL, fora dela.
 - Fora por enquanto: Flutter, Swift, Haskell, Scala e MongoDB (pesados ou sem pacote para o Ubuntu 26.04).
 - **Projetos que já existiam:** o `./setup.sh` grava neles, uma vez, `tools = ["go", "postgres", "python"]` (o que a imagem antiga tinha), para nada mudar. Ele os encontra pelas aprovações do ai-jail e pelos `.ai-memory.toml` em `~/projects`. Projetos novos começam só com a base.
 
@@ -139,6 +152,18 @@ ai-box --import-once ../docs-api   # só nesta sessão, sem gravar
 - Entram na mesma confirmação das outras listas. O `--import-once` pergunta toda vez e não fica registrado.
 - Para remover, edite o `.ai-box.toml`. A mudança vale na próxima abertura: um ai-box já aberto mantém as pastas com que abriu.
 
+## O que é compartilhado entre projetos
+
+| | Compartilhado? | Observação |
+|---|---|---|
+| Imagem de ferramentas (`ai-box-tools:<nomes>`) | sim, entre projetos com a mesma combinação | só programas; cada container usa uma cópia descartável |
+| Container | não | um por projeto (`ai-box-<pasta>-<hash>`), apagado ao sair |
+| Pasta do projeto | não | a única parte do disco visível ao agente (mais as pastas de apoio, só leitura) |
+| HOME (volume `ai-box-home`) | **sim** | login do Claude, `~/.claude`, aprovações do ai-jail, `~/.nvm`. Gravável pelo agente: o que um projeto grava ali, outro vê |
+| Servidor do ai-memory | sim | a memória é separada por projeto pelo `.ai-memory.toml` |
+
+O HOME compartilhado é o principal ponto de contato entre projetos: um agente comprometido num projeto pode deixar arquivos lá (configurações do Claude, versões do `nvm install`) que outro projeto usa depois. Zerar: `docker volume rm ai-box-home` (perde login e histórico).
+
 ## Modo `--local` (Ollama na GPU)
 
 Opcional. `ai-box --local` roda o Claude Code com um modelo local no Ollama, em vez da nuvem. Sem a flag, `ai-box` continua igual (nuvem, sem GPU, sem Ollama). O ai-jail e o ai-memory seguem ativos nos dois modos.
@@ -178,7 +203,7 @@ Na primeira vez com cada modelo o `ollama pull` roda sozinho. Os modelos ficam n
 - Um projeto local por vez: o Ollama usa a porta 11434 da rede do `ai-memory-server`.
 - GPU e VRAM disputadas com o ComfyUI; com pouca VRAM livre o modelo cai parcialmente na CPU (`ollama ps` mostra a divisão).
 - Qualidade de um modelo de 8B é bem inferior à do Claude da nuvem; use para tarefas simples.
-- As sessões locais ficam em `~/.claude-local` e não entram no `ai-box --collect` (que lê o `~/.claude`).
+- As sessões locais ficam em `~/.claude-local` e não entram no `06-collect-telemetry.sh` (que lê o `~/.claude`).
 - Não dá para trocar para o Opus dentro do `--local` (`/model`): todas as chamadas vão ao Ollama. Para usar o Claude da nuvem, saia e rode `ai-box`.
 
 ## Acesso a uma homologação (só um caminho)

@@ -3,9 +3,10 @@
 # =============================================================================
 #
 # O QUE É
-#   Funções de shell (bash). Este arquivo é carregado pelo ~/.bashrc com a
-#   linha:   source ~/ai-box/03-ai-box-function.sh
-#   Para atualizar, basta SUBSTITUIR o arquivo e rodar: source ~/.bashrc
+#   Funções de shell (bash). Este arquivo é carregado pelo ~/.bashrc (bloco
+#   gravado pelo passo 3 do setup.sh, com o caminho deste arquivo no repo).
+#   Para atualizar, basta mudar o arquivo (git pull): o ai-box percebe e se
+#   recarrega sozinho na próxima chamada (ver AUTO-RECARGA).
 #
 #   Uso no dia a dia, em qualquer pasta de projeto:
 #
@@ -63,6 +64,11 @@
 #
 #   ai-box --status
 #       Mostra se o Claude está logado (claude auth status), sem abrir o jail.
+#
+#   ai-box --tools   /   ai-box --go --postgres ...   /   ai-box --no-tools
+#       Ferramentas do projeto. --tools lista o catálogo; as flags (--node,
+#       --pg...) SOMAM ao tools do .ai-box.toml; --no-tools zera (com outras
+#       flags, troca tudo por elas). Ver "FERRAMENTAS DO PROJETO".
 #
 #   ai-box --import PASTA   /   ai-box --import-once PASTA
 #       Pasta de apoio SOMENTE LEITURA. --import grava no imports do
@@ -357,9 +363,10 @@ _ai_box_lists_stamp() {
 # -----------------------------------------------------------------------------
 # FERRAMENTAS DO PROJETO (tools no .ai-box.toml, flags --go --postgres ...)
 # -----------------------------------------------------------------------------
-#   ai-box --go --postgres   grava tools = ["go", "postgres"] no .ai-box.toml e abre
+#   ai-box --go --postgres   acrescenta go e postgres ao tools do .ai-box.toml e abre
 #   ai-box                   lê o tools do .ai-box.toml e abre com o ambiente pronto
 #   ai-box --no-tools        grava tools = [] (só a base)
+#   ai-box --no-tools --node troca tudo: zera e grava só node
 #   ai-box --tools           lista o catálogo (não abre nada)
 #
 #   Catálogo: .setup/tools/NN-nome.sh (um arquivo por ferramenta; o NN fixa a
@@ -430,6 +437,20 @@ _ai_box_tools_hosts() {
 
 # _ai_box_tools_write NOME...  —  grava tools = [...] no .ai-box.toml
 _ai_box_tools_write() { _ai_box_toml_write_list tools "$@"; }
+
+# _ai_box_tools_add ZERA NOME...  —  flags de ferramenta: soma NOME... ao tools
+#   do .ai-box.toml (ZERA=1, vindo do --no-tools, parte de uma lista vazia),
+#   expande dependências e grava. Imprime a lista final.
+_ai_box_tools_add() {
+  local reset=$1; shift
+  local -a cur=()
+  local tlist t
+  [ "$reset" = 1 ] || mapfile -t cur < <([ -f .ai-box.toml ] && _ai_box_list tools)
+  tlist=$(_ai_box_tools_expand ${cur[@]+"${cur[@]}"} "$@") || return 1
+  _ai_box_tools_write $tlist
+  if [ -n "$tlist" ]; then t=${tlist//$'\n'/, }; else t="nenhuma, só a base"; fi
+  echo "ai-box: ferramentas deste projeto: $t (gravado no .ai-box.toml)"
+}
 
 # _ai_box_toml_write_list CHAVE VALOR...  —  grava CHAVE = [...] no .ai-box.toml
 #   (troca o que havia; o resto do arquivo fica como está)
@@ -1151,7 +1172,8 @@ ai-box() {
   # ---------------------------------------------------------------------------
   # FERRAMENTAS: flags do catálogo (--go, --postgres...) em qualquer posição antes
   # de um "--". Saem da lista de argumentos (o resto vai para o Claude) e, se
-  # houver alguma, substituem o tools do .ai-box.toml. --no-tools grava [].
+  # houver alguma, somam-se ao tools do .ai-box.toml. --no-tools zera a lista
+  # (sozinho grava []; com outras flags, troca tudo por elas).
   # ---------------------------------------------------------------------------
   # PASTAS DE APOIO: --import PASTA grava no imports do .ai-box.toml;
   # --import-once PASTA vale só nesta sessão (imports_once, lido pelo
@@ -1159,7 +1181,7 @@ ai-box() {
   # MÁSCARAS: --mask ARQUIVO grava no mask do .ai-box.toml; --mask-once ARQUIVO
   # vale só nesta sessão (masks_once). Mesmo formato do --import.
   local -a args=() tnew=() inew=() imports_once=() mnew=() masks_once=()
-  local tset=0 a t endopts=0 want=""
+  local tset=0 treset=0 a t endopts=0 want=""
   for a in "$@"; do
     if [ "$endopts" = 1 ]; then args+=("$a"); continue; fi
     case "$want" in
@@ -1170,7 +1192,7 @@ ai-box() {
     esac
     case "$a" in
       --)         endopts=1; args+=("$a") ;;
-      --no-tools) tset=1 ;;
+      --no-tools) tset=1; treset=1 ;;
       --import)        want=import ;;
       --import=*)      inew+=("${a#--import=}") ;;
       --import-once)   want=once ;;
@@ -1190,12 +1212,7 @@ ai-box() {
   set -- ${args[@]+"${args[@]}"}
   if [ ${#inew[@]} -gt 0 ]; then _ai_box_imports_add "${inew[@]}" || return 1; fi
   if [ ${#mnew[@]} -gt 0 ]; then _ai_box_masks_add "${mnew[@]}" || return 1; fi
-  if [ "$tset" = 1 ]; then
-    local tlist; tlist=$(_ai_box_tools_expand ${tnew[@]+"${tnew[@]}"}) || return 1
-    _ai_box_tools_write $tlist
-    if [ -n "$tlist" ]; then t=${tlist//$'\n'/, }; else t="nenhuma, só a base"; fi
-    echo "ai-box: ferramentas deste projeto: $t (gravado no .ai-box.toml)"
-  fi
+  if [ "$tset" = 1 ]; then _ai_box_tools_add "$treset" ${tnew[@]+"${tnew[@]}"} || return 1; fi
   local -a tools=()
   mapfile -t tools < <(_ai_box_tools_current) || true
   _ai_box_tools_current >/dev/null || return 1
@@ -1514,16 +1531,17 @@ _ai_box_init() {
   # argumento que sobrar é o workspace. Sem argumento: o nome da pasta-mãe
   # (dirname "$PWD" = pasta-mãe; basename = só o último nome).
   local -a pos=() tnew=()
-  local a tset=0 tlist
+  local a tset=0 treset=0
   for a in "$@"; do
     case "$a" in
-      --no-tools) tset=1 ;;
+      --no-tools) tset=1; treset=1 ;;
       --?*) _ai_box_tool_file "${a#--}" >/dev/null || { echo "ai-box init: flag desconhecida: $a (veja: ai-box --tools)" >&2; return 1; }
             tnew+=("${a#--}"); tset=1 ;;
       *) pos+=("$a") ;;
     esac
   done
-  if [ "$tset" = 1 ]; then tlist=$(_ai_box_tools_expand ${tnew[@]+"${tnew[@]}"}) || return 1; fi
+  # valida antes de criar qualquer arquivo (ferramenta desconhecida, conflito)
+  if [ "$tset" = 1 ]; then _ai_box_tools_expand ${tnew[@]+"${tnew[@]}"} >/dev/null || return 1; fi
   local ws="${pos[0]:-$(basename "$(dirname "$PWD")")}"
   local proj; proj=$(basename "$PWD")
 
@@ -1536,8 +1554,5 @@ _ai_box_init() {
     printf 'workspace = "%s"\nproject = "%s"\n' "$ws" "$proj" > .ai-memory.toml
     echo "criado .ai-memory.toml  (workspace=$ws, project=$proj)"
   fi
-  if [ "$tset" = 1 ]; then
-    _ai_box_tools_write $tlist
-    echo "ferramentas gravadas no .ai-box.toml: ${tlist//$'\n'/ }"
-  fi
+  if [ "$tset" = 1 ]; then _ai_box_tools_add "$treset" ${tnew[@]+"${tnew[@]}"} || return 1; fi
 }

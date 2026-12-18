@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
-# setup.sh  —  roda os 4 passos do ambiente ai-box em sequência
+# setup.sh  —  roda os 5 passos do ambiente ai-box em sequência
 # =============================================================================
 #
 # QUANDO USAR
 #   Ao chegar numa máquina NOVA (WSL2 + Docker Desktop já instalados):
 #
-#       git clone <seu-repo> && cd <seu-repo>/docs/setup
+#       git clone <seu-repo> && cd <seu-repo>/.setup
 #       ./setup.sh
 #       source ~/.bashrc
 #
@@ -28,7 +28,8 @@
 #
 # USO
 #   ./setup.sh            roda os passos 1, 2, 3, 4 e 5
-#   ./setup.sh 3          roda só o passo 3 (ex.: depois de um git pull)
+#   ./setup.sh 3          roda só o passo 3 (reinstala o bloco do ~/.bashrc; depois
+#                         de um git pull não precisa: a função se recarrega sozinha)
 #   ./setup.sh 1 2        roda só os passos 1 e 2
 #   ./setup.sh -h         mostra esta ajuda
 #
@@ -127,7 +128,7 @@ if [ ! -f "$TMARK" ]; then
     f="$d/.ai-box.toml"
     if grep -qs '^[[:space:]]*tools[[:space:]]*=' "$f"; then echo "  já tem tools: $d"; continue; fi
     { [ -s "$f" ] && echo
-      echo "# ferramentas (padrão dos projetos anteriores ao ai-box com tools; troque com: ai-box --go ...)"
+      echo "# ferramentas (padrão dos projetos anteriores ao ai-box com tools; acrescente com: ai-box --go ...; --no-tools zera)"
       echo 'tools = ["go", "postgres", "python"]'
     } >> "$f" && { echo "  $d"; n=$((n+1)); }
   done < "${TMPDIR:-/tmp}/ai-box-mig.$$"
