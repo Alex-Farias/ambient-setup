@@ -106,6 +106,14 @@ mask        = [".env", ".env.*"]                        # vira --mask
 - Cada site libera também os subdomínios, nas portas 443 e 80 (ou só na porta indicada), além da lista padrão do ai-jail.
 - O `ai-box --config` não toca neste arquivo: ele só apaga a aprovação do ai-jail deste projeto. Antes ele apagava também a de projetos com nome parecido (`app` levava junto `app-web`).
 - **Confirmação:** o agente pode editar o `.ai-box.toml`. Por isso, sempre que as listas mudam (e no primeiro uso, num clone novo ou depois do `--config`), o `ai-box` mostra o que vai valer e pede `s` antes de abrir. A versão confirmada fica em `~/.config/ai-box/lists/`, no WSL, fora do alcance do agente.
+- Máscara pela linha de comando:
+
+  ```bash
+  ai-box --mask .env.local          # acrescenta ao mask do .ai-box.toml e abre
+  ai-box --mask-once '.env.*'       # só nesta sessão, sem gravar (aspas: o shell não expande o glob)
+  ```
+
+  Repetíveis, e aceitam `--mask=X`. O `--mask-once` não pede confirmação, porque esconder arquivo não libera acesso a nada. Como as do arquivo, as máscaras valem também nas pastas de apoio.
 - Para um teste rápido sem mexer no arquivo: `AI_BOX_JAIL_FLAGS="--allow-host exemplo.com" ai-box` (só nesta execução).
 
 ## Pastas de apoio (`imports` no `.ai-box.toml`)

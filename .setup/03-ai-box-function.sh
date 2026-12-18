@@ -69,6 +69,11 @@
 #       .ai-box.toml; --import-once vale só nesta sessão. "PASTA:/apelido"
 #       monta em outro caminho. Ver "PASTAS DE APOIO".
 #
+#   ai-box --mask ARQUIVO   /   ai-box --mask-once ARQUIVO
+#       Arquivo/glob que o agente vê vazio (relativo ao projeto). --mask grava
+#       no mask do .ai-box.toml; --mask-once vale só nesta sessão. Ex.:
+#       ai-box --mask-once '.env.*'   (aspas para o shell não expandir o glob)
+#
 #   AI_BOX_JAIL_FLAGS="..." ai-box
 #       Acrescenta flags do ai-jail só nesta execução, sem editar o arquivo.
 #         Exemplo:  AI_BOX_JAIL_FLAGS="--allow-host exemplo.com" ai-box
@@ -269,6 +274,9 @@ _ai_box_policy_show() {
 #     portas 443 e 80, ou só na porta indicada. Somam-se à lista padrão do
 #     ai-jail (registries, github...). Curinga "*." é desnecessário.
 #   - mask: o arquivo/glob aparece vazio para o agente (relativo ao projeto).
+#     Pela linha de comando: ai-box --mask .env.local (grava no mask) ou
+#     ai-box --mask-once .env.local (só nesta sessão; não pede confirmação,
+#     porque máscara só tira acesso). Valem também nas pastas de apoio.
 #   - Valores entre aspas; "#" começa comentário (não use # dentro dos valores).
 #
 #   CONFIRMAÇÃO: o agente pode editar o .ai-box.toml (o projeto é gravável no
@@ -289,6 +297,27 @@ _ai_box_list() {
   ' .ai-box.toml
 }
 
+# _ai_box_mask_valid VALOR  —  máscara aceita: não vazia, sem espaços, aspas ou
+#   "#" (quebrariam o .ai-box.toml) e sem começar com "-" (viraria flag).
+_ai_box_mask_valid() {
+  [[ -n "$1" && "$1" != -* && "$1" != *[[:space:]\"\'#]* ]]
+}
+
+# _ai_box_masks_add VALOR...  —  ai-box --mask: valida e acrescenta ao mask do
+#   .ai-box.toml (sem repetir).
+_ai_box_masks_add() {
+  local -a cur=()
+  local v c dup
+  mapfile -t cur < <([ -f .ai-box.toml ] && _ai_box_list mask)
+  for v in "$@"; do
+    _ai_box_mask_valid "$v" || { echo "ai-box: --mask: valor inválido: '$v' (sem espaços, aspas ou #, e sem começar com -); nada foi gravado nem aberto." >&2; return 1; }
+    dup=0; for c in ${cur[@]+"${cur[@]}"}; do [ "$c" = "$v" ] && dup=1; done
+    [ "$dup" = 1 ] || cur+=("$v")
+  done
+  _ai_box_toml_write_list mask ${cur[@]+"${cur[@]}"}
+  echo "ai-box: máscaras deste projeto: ${cur[*]} (gravado no .ai-box.toml)"
+}
+
 # _ai_box_lists_text  —  listas validadas, em texto estável (uma linha por item).
 #   Sai com erro se algum valor for inválido (nada é aplicado).
 _ai_box_lists_text() {
@@ -303,7 +332,7 @@ _ai_box_lists_text() {
     while IFS= read -r v; do out+="allow_sites $v"$'\n'; done < <(_ai_box_tools_hosts $tools)
   fi
   while IFS= read -r v; do
-    if [[ "$v" != -* && "$v" != *[[:space:]]* ]]; then out+="mask $v"$'\n'
+    if _ai_box_mask_valid "$v"; then out+="mask $v"$'\n'
     else echo "ai-box: .ai-box.toml: valor inválido em mask: '$v' (sem espaços e sem começar com -)" >&2; bad=1; fi
   done < <(_ai_box_list mask)
   # pastas de apoio: já resolvidas (caminho absoluto real). Pasta que não existe
@@ -482,7 +511,8 @@ _ai_box_tools_current() {
 # _ai_box_lists_flags  —  preenche os arrays lists_jail (flags do ai-jail) e
 #   lists_run (flags do docker run) do chamador, pedindo confirmação se as listas
 #   mudaram desde a última vez. Usa também imports_once do chamador (pastas do
-#   --import-once), que é confirmada a cada vez e nunca é gravada.
+#   --import-once), que é confirmada a cada vez e nunca é gravada, e masks_once
+#   (--mask-once), que só avisa: máscara tira acesso, não precisa de "s".
 _ai_box_lists_flags() {
   lists_jail=(); lists_run=()
   local text="" stamp old ans kind v once="" rc
@@ -520,6 +550,16 @@ _ai_box_lists_flags() {
       case "$ans" in s|S|sim|y|Y) ;; *) echo "ai-box: cancelado; nada foi aberto."; return 1 ;; esac
       text+=$'\n'"$once"
     fi
+  fi
+
+  # --mask-once: só nesta sessão; entra no texto para valer também nas pastas
+  # de apoio. Sem confirmação (esconder arquivo não dá acesso a nada).
+  if [ ${#masks_once[@]} -gt 0 ]; then
+    for v in "${masks_once[@]}"; do
+      _ai_box_mask_valid "$v" || { echo "ai-box: --mask-once: valor inválido: '$v' (sem espaços, aspas ou #, e sem começar com -); nada foi aberto." >&2; return 1; }
+      text+=$'\n'"mask $v"
+    done
+    echo "ai-box: máscaras só nesta sessão (não grava no .ai-box.toml): ${masks_once[*]}" >&2
   fi
 
   # máscaras do projeto, repetidas em cada pasta de apoio (relativas a ela)
@@ -1116,13 +1156,17 @@ ai-box() {
   # PASTAS DE APOIO: --import PASTA grava no imports do .ai-box.toml;
   # --import-once PASTA vale só nesta sessão (imports_once, lido pelo
   # _ai_box_lists_flags). Aceitam também --import=PASTA. Repetíveis.
-  local -a args=() tnew=() inew=() imports_once=()
+  # MÁSCARAS: --mask ARQUIVO grava no mask do .ai-box.toml; --mask-once ARQUIVO
+  # vale só nesta sessão (masks_once). Mesmo formato do --import.
+  local -a args=() tnew=() inew=() imports_once=() mnew=() masks_once=()
   local tset=0 a t endopts=0 want=""
   for a in "$@"; do
     if [ "$endopts" = 1 ]; then args+=("$a"); continue; fi
     case "$want" in
       import) inew+=("$a"); want=""; continue ;;
       once)   imports_once+=("$a"); want=""; continue ;;
+      mask)   mnew+=("$a"); want=""; continue ;;
+      monce)  masks_once+=("$a"); want=""; continue ;;
     esac
     case "$a" in
       --)         endopts=1; args+=("$a") ;;
@@ -1131,13 +1175,21 @@ ai-box() {
       --import=*)      inew+=("${a#--import=}") ;;
       --import-once)   want=once ;;
       --import-once=*) imports_once+=("${a#--import-once=}") ;;
+      --mask)          want=mask ;;
+      --mask=*)        mnew+=("${a#--mask=}") ;;
+      --mask-once)     want=monce ;;
+      --mask-once=*)   masks_once+=("${a#--mask-once=}") ;;
       --?*)       if _ai_box_tool_file "${a#--}" >/dev/null; then tnew+=("${a#--}"); tset=1; else args+=("$a"); fi ;;
       *)          args+=("$a") ;;
     esac
   done
-  [ -z "$want" ] || { echo "ai-box: --import / --import-once precisa de uma pasta. Ex.: ai-box --import ../docs" >&2; return 1; }
+  case "$want" in
+    import|once) echo "ai-box: --import / --import-once precisa de uma pasta. Ex.: ai-box --import ../docs" >&2; return 1 ;;
+    mask|monce)  echo "ai-box: --mask / --mask-once precisa de um arquivo. Ex.: ai-box --mask .env.local" >&2; return 1 ;;
+  esac
   set -- ${args[@]+"${args[@]}"}
   if [ ${#inew[@]} -gt 0 ]; then _ai_box_imports_add "${inew[@]}" || return 1; fi
+  if [ ${#mnew[@]} -gt 0 ]; then _ai_box_masks_add "${mnew[@]}" || return 1; fi
   if [ "$tset" = 1 ]; then
     local tlist; tlist=$(_ai_box_tools_expand ${tnew[@]+"${tnew[@]}"}) || return 1
     _ai_box_tools_write $tlist
